@@ -171,3 +171,113 @@ class KnowledgeSyncReceiptTest(unittest.IsolatedAsyncioTestCase):
         self.service.set_retry_availability_provider(lambda:True)
         await self.service.shutdown()
         self.assertFalse(self.service.can_retry_pending())
+
+    async def test_overwrite_existing_bypasses_check_existence_on_submit_retry_and_ensure_published(self):
+        self.qdrant.check_existence.return_value = {'version': True}
+        self.qdrant.upsert_file_points.side_effect = RuntimeError('transient failure')
+
+        failed = await self.submit(overwrite_existing=True)
+        self.assertFalse(failed.published)
+        self.assertTrue(failed.retry_job_saved)
+        self.qdrant.check_existence.assert_not_awaited()
+        self.qdrant.upsert_file_points.assert_awaited_once_with(
+            'project', 'version', [point()], replace_existing=True,
+        )
+
+        payload = json.loads((Path(self.tmp.name) / 'jobs' / 'project' / 'version.json').read_text())
+        self.assertTrue(payload['overwrite_existing'])
+
+        # Recovered service retries and ensure_published also overwrite instead of skipping
+        self.qdrant.upsert_file_points.reset_mock()
+        self.qdrant.upsert_file_points.side_effect = None
+        self.qdrant.upsert_file_points.return_value = True
+        recovered = KnowledgeSyncService(SimpleNamespace(), KnowledgeSyncStore(self.tmp.name), self.qdrant, SimpleNamespace())
+        await recovered.initialize()
+        ensured = await recovered.ensure_published('project', 'version', update_memory=False)
+        self.assertTrue(ensured.published)
+        self.assertFalse(ensured.skipped_existing)
+        self.qdrant.check_existence.assert_not_awaited()
+        self.qdrant.upsert_file_points.assert_awaited_once_with(
+            'project', 'version', [point()], replace_existing=True,
+        )
+
+        # Retry ready jobs also honors overwrite_existing=True
+        self.qdrant.upsert_file_points.reset_mock()
+        self.qdrant.upsert_file_points.side_effect = [RuntimeError('down'), True]
+        await self.submit(overwrite_existing=True)
+        self.assertEqual(await recovered.retry_ready_jobs(), (1, 0))
+        self.assertEqual(
+            self.qdrant.upsert_file_points.await_args_list[-1].kwargs,
+            {'replace_existing': True},
+        )
+
+    async def test_memory_refresh_deletes_same_file_version_before_upsert(self):
+        events = []
+
+        async def get_active(_repo_key):
+            return SimpleNamespace(branch_name='main', commit_hash='head1')
+
+        async def get_cached(_repo_key, _branch, _commit):
+            return 'handle-1'
+
+        async def delete_by_fvid(handle, fvids):
+            events.append(('delete', handle, list(fvids)))
+
+        async def upsert_mem(handle, points):
+            events.append(('upsert', handle, [p.payload['business_description'] for p in points]))
+
+        memory = SimpleNamespace(
+            get_active_instance_info=AsyncMock(side_effect=get_active),
+            get_cached_instance=AsyncMock(side_effect=get_cached),
+            delete_points_by_file_version=AsyncMock(side_effect=delete_by_fvid),
+            upsert_points=AsyncMock(side_effect=upsert_mem),
+        )
+        qdrant = SimpleNamespace(
+            get_file_points=AsyncMock(return_value=[
+                SimpleNamespace(
+                    id='p1',
+                    vector={'dense': [0.3, 0.4]},
+                    payload={
+                        'file_version_id': 'version',
+                        'file_path': 'demo.py',
+                        'file_type': 'text',
+                        'entity_type': 'file',
+                        'entity_name': 'demo.py',
+                        'business_description': 'refreshed description',
+                        'blob_hash': 'blob',
+                        'project_id': 'project',
+                        'knowledge_set_id': 'k2',
+                        'chunk_index': 0,
+                        'chunk_count': 1,
+                    },
+                )
+            ]),
+        )
+        cfg = SimpleNamespace(
+            config=SimpleNamespace(
+                memory_qdrant=SimpleNamespace(
+                    instance=SimpleNamespace(dense_vector=SimpleNamespace(name='dense'))
+                )
+            )
+        )
+        svc = KnowledgeSyncService(cfg, self.store, qdrant, memory)
+        await svc.initialize()
+
+        await svc.upsert_memory_from_qdrant('project', 'version', repo_key='repo-1')
+        self.assertEqual(
+            events,
+            [
+                ('delete', 'handle-1', ['version']),
+                ('upsert', 'handle-1', ['refreshed description']),
+            ],
+        )
+
+        events.clear()
+        await svc.upsert_memory_points('project', 'version', [point('pending rewrite')], repo_key='repo-1')
+        self.assertEqual(
+            events,
+            [
+                ('delete', 'handle-1', ['version']),
+                ('upsert', 'handle-1', ['pending rewrite']),
+            ],
+        )

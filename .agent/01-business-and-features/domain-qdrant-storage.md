@@ -29,7 +29,7 @@
   1. [knowledge_set_id]：`sha256(规范 JSON{project_id, file_version_id, payloads(排序键)})`——一次知识提交全部分块的确定性集合标识。
   2. [点 ID 公式]：`uuid5(NAMESPACE_URL, "codebase-rag:point:{project_id}:{file_version_id}:{knowledge_set_id}:{chunk_index}")`——同输入必得同点 ID，重写即覆盖。
   3. [payload 与向量规范]：每点只写 `dense_vectors`（3072 维 Cosine），payload 含 `project_id`、`file_version_id`、`file_path`、`file_type`（`"text"` | `"image"`）、`entity_type`、`entity_name`、`business_description`、`blob_hash`、`knowledge_set_id`、`chunk_index`、`chunk_count`。
-  4. [批量确认]：按 `upsert_batch_size=100` 分批 `upsert(wait=True)`；异常包装 `QdrantOperationError` 上抛；返回 `True` 即服务端确认。
+  4. [批量确认与覆盖清理]：按 `upsert_batch_size=100` 分批 `upsert(wait=True)`；当 `replace_existing=True` 时，待全部新分片确认写入后再执行 `delete(Filter(must=[project_id, file_version_id], must_not=[knowledge_set_id]), wait=True)` 清理该文件版本的旧知识集与无 `knowledge_set_id` 历史点（先写后删防崩溃丢失可读版本，且避免多版本 `knowledge_set_id` 字典序竞选回旧内容）；异常包装 `QdrantOperationError` 上抛；返回 `True` 即服务端确认。
 - **级联依赖功能单元（Cascade Links）**：FEAT-KS-01（调用方）。
 - **关联外部索引指针**：
   - 前端目前 UI 现状：无

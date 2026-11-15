@@ -22,7 +22,7 @@ import asyncio
 import base64
 import json
 import os
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from codebase_rag.common.logging import get_logger
 from codebase_rag.common.paths import normalize_repo_key
@@ -137,6 +137,12 @@ class McpService:
         return self._config_manager.config.mcp.reranker
 
     @property
+    def search_timeout_seconds(self) -> float:
+        """Outer timeout budget for multi-repo codebase_search calls."""
+        rerank_timeout = float(getattr(self._reranker_config, "timeout", 60) or 60.0)
+        return max(120.0, rerank_timeout + 30.0)
+
+    @property
     def _knowledge_submission_config(self) -> KnowledgeSubmissionConfig:
         return self._config_manager.config.mcp.knowledge_submission
 
@@ -240,17 +246,8 @@ class McpService:
             logger.info("mcp_search_no_candidates", project_id=project_id)
             return []
 
-        # Build candidate list
-        candidates = [
-            CandidatePoint(
-                id=r.file_version_id,
-                file_path=r.file_path,
-                business_description=r.business_description,
-                vector_score=r.score,
-                file_type=getattr(r, "file_type", "text"),
-            )
-            for r in candidates_raw
-        ]
+        # Build candidate list with collision-free point identifiers
+        candidates = self._build_candidates(candidates_raw)
 
         logger.info(
             "stage1_recall_complete",
@@ -268,18 +265,12 @@ class McpService:
                 candidates=len(candidates),
                 top_k=top_k,
             )
-            return [
-                SearchResultPoint(
-                    score=c.vector_score,
-                    file_path=os.path.normpath(os.path.join(project_path, c.file_path)),
-                    business_description=c.business_description,
-                    file_type=c.file_type,
-                )
-                for c in candidates
-            ]
+            return self._build_vector_results(
+                project_path, candidates, top_k, degraded=False,
+            )
 
-        # ---- Stage 2: LLM reranking (pick top_k+5, capped by candidate count) ----
-        pick_n = min(top_k + 5, len(candidates))
+        # ---- Stage 2: LLM reranking (scaled for multi-chunk files) ----
+        pick_n = self._compute_pick_n(top_k, candidates)
         logger.info(
             "stage2_reranker_start",
             project_id=project_id,
@@ -288,7 +279,7 @@ class McpService:
             provider_count=len(self._reranker_agent_names),
         )
         try:
-            rerank_timeout = float(self._reranker_config.timeout or 60.0)
+            rerank_timeout = float(getattr(self._reranker_config, "timeout", 60) or 60.0)
             scores = await asyncio.wait_for(
                 self._run_reranker(query, candidates, pick_n),
                 timeout=rerank_timeout,
@@ -301,32 +292,22 @@ class McpService:
                 error=str(e),
                 fallback="un-reranked top_k",
             )
-            return [
-                SearchResultPoint(
-                    score=c.vector_score,
-                    file_path=os.path.normpath(os.path.join(project_path, c.file_path)),
-                    business_description=c.business_description,
-                    file_type=c.file_type,
-                )
-                for c in candidates[:top_k]
-            ]
+            return self._build_vector_results(
+                project_path, candidates, top_k, degraded=True,
+            )
 
-        # Build id→candidate lookup
-        candidate_map = {c.id: c for c in candidates}
-
-        # Sort returned scores descending, take up to top_k
-        scores.sort(key=lambda s: s.score, reverse=True)
-        results = []
-        for s in scores[:top_k]:
-            c = candidate_map.get(s.id)
-            if c is None:
-                continue
-            results.append(SearchResultPoint(
-                score=round(s.score, 4),
-                file_path=os.path.normpath(os.path.join(project_path, c.file_path)),
-                business_description=c.business_description,
-                file_type=c.file_type,
-            ))
+        min_score_raw = getattr(self._reranker_config, "min_score", 0.3)
+        min_score = max(
+            0.0,
+            min(1.0, float(min_score_raw if min_score_raw is not None else 0.3)),
+        )
+        results = self._build_reranked_results(
+            project_path,
+            candidates,
+            scores,
+            top_k,
+            min_score=min_score,
+        )
 
         logger.info(
             "stage2_reranker_success",
@@ -334,10 +315,179 @@ class McpService:
             candidates=len(candidates),
             pick_n=pick_n,
             scored_count=len(scores),
+            min_score=min_score,
             returned=len(results),
             top_score=round(results[0].score, 4) if results else 0,
         )
 
+        return results
+
+    @staticmethod
+    def _build_candidates(candidates_raw: Sequence[Any]) -> List[CandidatePoint]:
+        """Convert raw vector hits to CandidatePoints with unique IDs per chunk."""
+        candidates: List[CandidatePoint] = []
+        seen_ids: set[str] = set()
+        for idx, r in enumerate(candidates_raw):
+            raw_pid = getattr(r, "point_id", "") or ""
+            raw_ci = getattr(r, "chunk_index", None)
+            chunk_idx = (
+                raw_ci
+                if isinstance(raw_ci, int) and not isinstance(raw_ci, bool)
+                else None
+            )
+            fvid = getattr(r, "file_version_id", "") or ""
+            if raw_pid:
+                cand_id = raw_pid
+            elif chunk_idx is not None:
+                cand_id = f"{fvid}#chunk:{chunk_idx}"
+            else:
+                cand_id = fvid or f"cand:{idx}"
+            if cand_id in seen_ids:
+                cand_id = f"{cand_id}#dup:{idx}"
+            seen_ids.add(cand_id)
+            candidates.append(CandidatePoint(
+                id=cand_id,
+                file_path=r.file_path,
+                business_description=r.business_description,
+                vector_score=r.score,
+                file_type=getattr(r, "file_type", "text"),
+                file_version_id=fvid,
+                chunk_index=chunk_idx,
+            ))
+        return candidates
+
+    @staticmethod
+    def _compute_pick_n(top_k: int, candidates: Sequence[CandidatePoint]) -> int:
+        """Compute rerank candidate budget, scaling up when multi-chunk files appear."""
+        unique_files = len({c.file_path for c in candidates})
+        if unique_files >= len(candidates):
+            return min(top_k + 5, len(candidates))
+        dup_ratio = len(candidates) / max(1, unique_files)
+        scaled = int(round((top_k + 5) * dup_ratio))
+        return min(len(candidates), max(top_k + 5, min(scaled, top_k * 3)))
+
+    @staticmethod
+    def _merge_file_chunks(
+        file_chunks: Sequence[Tuple[float, CandidatePoint]],
+        project_path: str,
+        *,
+        best_score: float,
+        degraded: bool,
+    ) -> SearchResultPoint:
+        """Merge matched chunks of the same file in chunk order into one result."""
+        ordered = sorted(
+            file_chunks,
+            key=lambda item: (
+                item[1].chunk_index if item[1].chunk_index is not None else 10**9,
+                -item[0],
+                -item[1].vector_score,
+            ),
+        )
+        seen_texts: set[str] = set()
+        merged_parts: List[str] = []
+        for _, cand in ordered:
+            desc = (cand.business_description or "").strip()
+            if desc and desc not in seen_texts:
+                seen_texts.add(desc)
+                merged_parts.append(cand.business_description)
+        merged_description = (
+            "\n\n---\n\n".join(merged_parts)
+            if merged_parts
+            else ordered[0][1].business_description
+        )
+        primary_cand = max(
+            file_chunks,
+            key=lambda item: (item[0], item[1].vector_score),
+        )[1]
+        return SearchResultPoint(
+            score=best_score,
+            file_path=os.path.normpath(os.path.join(project_path, primary_cand.file_path)),
+            business_description=merged_description,
+            file_type=primary_cand.file_type,
+            degraded=degraded,
+        )
+
+    @classmethod
+    def _build_vector_results(
+        cls,
+        project_path: str,
+        candidates: Sequence[CandidatePoint],
+        top_k: int,
+        *,
+        degraded: bool = False,
+    ) -> List[SearchResultPoint]:
+        """Group Stage 1 vector candidates by file and return up to top_k distinct files."""
+        grouped: Dict[str, List[Tuple[float, CandidatePoint]]] = {}
+        file_order: List[str] = []
+        for c in candidates:
+            key = c.file_path
+            if key not in grouped:
+                grouped[key] = []
+                file_order.append(key)
+            grouped[key].append((c.vector_score, c))
+
+        results: List[SearchResultPoint] = []
+        for fpath in file_order[:top_k]:
+            file_items = grouped[fpath]
+            best_vec = max(sc for sc, _ in file_items)
+            kept = [
+                (sc, cand)
+                for sc, cand in file_items
+                if sc == best_vec or (best_vec > 0.0 and sc >= best_vec * 0.85)
+            ]
+            results.append(cls._merge_file_chunks(
+                kept, project_path, best_score=best_vec, degraded=degraded,
+            ))
+        return results
+
+    @classmethod
+    def _build_reranked_results(
+        cls,
+        project_path: str,
+        candidates: Sequence[CandidatePoint],
+        scores: Sequence[RerankerScoreEntry],
+        top_k: int,
+        *,
+        min_score: float,
+    ) -> List[SearchResultPoint]:
+        """Filter by min_score, dual-key sort, merge same-file hits, cap at top_k files."""
+        candidate_map = {c.id: c for c in candidates}
+        scored_pairs: List[Tuple[float, CandidatePoint]] = []
+        for s in scores:
+            c = candidate_map.get(s.id)
+            if c is None or s.score < min_score:
+                continue
+            scored_pairs.append((s.score, c))
+
+        scored_pairs.sort(
+            key=lambda item: (item[0], item[1].vector_score),
+            reverse=True,
+        )
+
+        grouped: Dict[str, List[Tuple[float, CandidatePoint]]] = {}
+        file_order: List[str] = []
+        for sc, cand in scored_pairs:
+            key = cand.file_path
+            if key not in grouped:
+                grouped[key] = []
+                file_order.append(key)
+            grouped[key].append((sc, cand))
+
+        results: List[SearchResultPoint] = []
+        for fpath in file_order[:top_k]:
+            file_items = grouped[fpath]
+            best_score = max(sc for sc, _ in file_items)
+            kept = [
+                (sc, cand)
+                for sc, cand in file_items
+                if sc == best_score or (sc > 0.0 and sc >= best_score * 0.5)
+            ]
+            results.append(cls._merge_file_chunks(
+                kept,
+                project_path,
+                best_score=round(best_score, 4),
+                degraded=False,
+            ))
         return results
 
     # =========================================================================
@@ -436,8 +586,10 @@ class McpService:
         user_message = self._build_reranker_user_message(query, candidates, top_k)
         valid_ids = {c.id for c in candidates}
         score_by_id: Dict[str, float] = {}
+        ended_by_tool = False
 
         async def handle_submit_scores(scores: list) -> str:
+            nonlocal ended_by_tool
             batch_accepted = 0
             for entry in scores:
                 point_id = entry.get("id")
@@ -455,10 +607,13 @@ class McpService:
                 f"累计唯一有效 {unique_count}/{top_k}。"
             )
             if unique_count >= top_k:
+                ended_by_tool = True
                 raise AgentTaskComplete()
             return progress
 
         async def handle_end_task(**kwargs) -> str:
+            nonlocal ended_by_tool
+            ended_by_tool = True
             raise AgentTaskComplete()
 
         tool_handlers = {
@@ -476,6 +631,11 @@ class McpService:
         except AgentTaskComplete:
             pass
 
+        if not ended_by_tool and not score_by_id:
+            raise RerankerError(
+                "Reranker agent exited without calling submit_scores or end_task."
+            )
+
         return [
             RerankerScoreEntry(id=point_id, score=score)
             for point_id, score in score_by_id.items()
@@ -489,23 +649,28 @@ class McpService:
     ) -> str:
         """Build the user message for the reranker agent.
 
-        Candidates are provided as a JSON array. Each object only contains
-        id and business_description — the minimum needed for relevance judgment.
+        Each candidate includes id, file_path, business_description, and
+        chunk_index (when multi-chunk) for accurate relevance evaluation.
         """
-        points = [
-            {
+        points: List[Dict[str, Any]] = []
+        for c in candidates:
+            item: Dict[str, Any] = {
                 "id": c.id,
+                "file_path": c.file_path,
                 "business_description": c.business_description,
             }
-            for c in candidates
-        ]
+            if c.chunk_index is not None:
+                item["chunk_index"] = c.chunk_index
+            points.append(item)
 
         return (
             f"用户查询：{query}\n\n"
             f"以下是从知识库中召回的 {len(candidates)} 条候选知识点（JSON）：\n"
             f"```json\n{json.dumps(points, ensure_ascii=False, indent=2)}\n```\n\n"
-            f"请从中挑选与查询最相关的 **{pick_n}** 条，"
-            f"只对这 {pick_n} 条打分，其余忽略。"
+            f"要求：\n"
+            f"1. 请先通览并全局比较全部候选的 file_path 与 business_description，在统一评分尺度下公平打分后，再一次性调用 submit_scores 提交全部筛选结果（不要分批打分或只读前几条就提前提交）。\n"
+            f"2. 从中挑选真正相关的条目，最多 **N = {pick_n}** 条；宁缺毋滥，不要为凑满 {pick_n} 条强行入选无关或弱相关（score < 0.30）候选。\n"
+            f"3. 同一文件若有多个相关分片（chunk_index 不同），只要各自确实与查询相关都应分别保留并打分；不相关分片忽略。"
         )
 
     # =========================================================================
@@ -540,24 +705,30 @@ class McpService:
         agent_name = f"{_RERANKER_AGENT_PREFIX}_{idx}"
 
         system_prompt = (
-            "你是一个语义相关性评估推理专家。\n\n"
+            "你是一个代码库语义相关性评估专家（消费方为下游 AI 检索与分析 Agent）。\n\n"
             "## 任务\n"
-            "用户会提供一个查询和一组候选知识点（JSON 数组，每个对象含 id 和 business_description）。\n"
-            "根据 business_description 与查询的相关性进行 0.0~1.0 打分，"
-            "分数越高相关性越强。给出相关性最高的 N 条（N 由用户指定）及其分数。\n\n"
+            "用户会提供一个自然语言查询和一组候选知识点（JSON 数组，每个对象含 id、file_path、business_description，多片文件还会附带 chunk_index）。\n"
+            "请综合路径位置与业务描述，按以下 0.0~1.0 刻度客观评估相关性，选出真正相关的条目（至多 N 条，N 由用户指定）：\n"
+            "- 0.85~1.0：直接命中查询核心业务流程、关键规则、核心配置或主入口\n"
+            "- 0.60~0.84：直接参与该业务链路的重要协作者、数据模型、策略校验、边界约束或关联模块\n"
+            "- 0.30~0.59：有一定参考价值或边缘辅助关联\n"
+            "- 0.00~0.29：无关、仅词面巧合或纯粹通用底层工具（不应入选）\n\n"
+            "## 重要原则\n"
+            "1. 先通读全部候选并完成全局对比，确保所有待排候选在统一尺度下公平打分后，再一次性调用 submit_scores 提交最终结果；不要只读前几条或拆批打分。\n"
+            "2. 宁缺毋滥：N 是上限而非必须凑满的指标。真正相关（>= 0.30）不足 N 条时，只提交相关条目的真实分数并调用 end_task 结束。\n"
+            "3. 同一文件的不同相关分片（chunk_index 不同）可同时入选并各自独立打分。\n\n"
             "## 工具使用规则\n"
-            "1. 使用 submit_scores 提交 id 与分数，可多次分批提交\n"
+            "1. 使用 submit_scores 一次性提交全局对比并排序筛选后的最终结果\n"
             "2. 每次回复只调用一个工具\n"
-            "3. 累计有效唯一结果达到 N 时任务可自动结束；不足 N 也可调用 end_task 主动收工\n"
+            "3. 累计唯一有效结果达到 N 时任务会自动结束；不足 N（或 0 条相关）时调用 end_task 主动收工\n"
         )
 
         tools = [
             ToolSchema(
                 name="submit_scores",
                 description=(
-                    "提交一批候选知识点的相关性分数。"
+                    "在通览并全局对比全部候选知识点后，一次性提交相关候选知识点的 id 与相关性分数。"
                     "分数范围 0.0~1.0，分数越高相关性越强。"
-                    "可多次调用，每次提交一批。"
                 ),
                 parameters={
                     "type": "object",
@@ -820,9 +991,10 @@ class McpService:
     ):
         """Process a single file for add_file_knowledge.
 
-        Verifies blob hash, fast-skips already published file versions, validates
+        Verifies blob hash, checks ignore rules and file modality, validates
         tokens, generates embeddings, builds PointData list, and submits through
-        KnowledgeSyncService.
+        KnowledgeSyncService (overwriting any existing points for the same
+        file_version_id).
 
         Raises on any failure (token limit, file not found, etc).
         """
@@ -865,36 +1037,6 @@ class McpService:
             file_type = "image" if modality == "image" else "text"
 
         fvid = compute_file_version_id(canon_path, blob_hash)
-
-        try:
-            existing_result = await self._knowledge_sync.try_skip_existing_file_version(
-                project_id=project_id,
-                file_path=canon_path,
-                file_version_id=fvid,
-                update_latest=True,
-                update_memory=True,
-                repo_key=repo_key,
-            )
-        except Exception as e:
-            logger.warning(
-                "add_file_knowledge_existing_fast_path_failed",
-                project_id=project_id,
-                file_path=canon_path,
-                file_version_id=fvid[:16],
-                error=str(e)[:200],
-            )
-        else:
-            if existing_result is not None:
-                logger.info(
-                    "add_file_knowledge_submitted",
-                    project_id=project_id,
-                    file_path=canon_path,
-                    file_version_id=fvid[:16],
-                    points=len(descriptions),
-                    published=existing_result.published,
-                    skipped_existing=existing_result.skipped_existing,
-                )
-                return existing_result
 
         # Token validation (image files consume an additional 258 tokens per point)
         image_token_extra = IMAGE_TOKEN_COST if file_type == "image" else 0
@@ -953,6 +1095,7 @@ class McpService:
             update_latest=True,
             update_memory=True,
             replace_existing_job=True,
+            overwrite_existing=True,
             repo_key=repo_key,
         )
 

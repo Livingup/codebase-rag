@@ -29,7 +29,7 @@
 - **当前生效的业务需求约束（Current Truth Rules）**：
   1. [实例获取]：`dense_search(repo_key, query_dense, top_k=None, filters=None)` 取该副本的活跃实例；无活跃实例 → 触发懒重建（FEAT-MQ-05）。
   2. [top_k 钳制]：`k = min(top_k or default_top_k, max_top_k)`。
-  3. [向量召回]：对 `dense_vectors` 命名向量执行 `query_points(limit=k, with_payload=True)`，构造 `SearchResult`（含 `file_type=payload.get("file_type", "text")`）；**不做分数阈值过滤**；`touch_search()` 更新检索活跃时间。
+  3. [向量召回]：对 `dense_vectors` 命名向量执行 `query_points(limit=k, with_payload=True)`，构造 `SearchResult`（透传 `point_id=str(pt.id)`、`chunk_index` 仅保留非布尔整型、`file_type=payload.get("file_type", "text")`）；**不做分数阈值过滤**；`touch_search()` 更新检索活跃时间。
 - **级联依赖功能单元（Cascade Links）**：FEAT-MCPS-02（检索消费方）、FEAT-MGMT-04（REST 搜索消费方）。
 - **关联外部索引指针**：
   - 前端目前 UI 现状：无

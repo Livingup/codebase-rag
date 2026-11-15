@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -192,6 +193,45 @@ class McpToolResponsesTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn('.git/codebase-rag/ignore', ignore_res[0].text)
         self.assertIn('dist/', ignore_res[0].text)
+
+    async def test_search_degraded_notice_and_cross_query_dedup_without_scores(self):
+        async def search(project_path, query, top_k):
+            if query == 'q1':
+                return [SearchResultPoint(0.85, 'G:/repo/src/shared.py', 'shared knowledge', degraded=True)]
+            return [
+                SearchResultPoint(0.80, 'G:/repo/src/shared.py', 'shared knowledge', degraded=True),
+                SearchResultPoint(0.70, 'G:/repo/src/extra.py', 'extra knowledge', degraded=True),
+            ]
+
+        res = await handle_codebase_search(
+            {
+                'queries': [
+                    {'query': 'q1', 'git_repo_paths': ['G:/repo']},
+                    {'query': 'q2', 'git_repo_paths': ['G:/repo']},
+                ]
+            },
+            SimpleNamespace(search=search),
+        )
+        text = res[0].text
+        self.assertIn('（⚠ 语义重排超时或失败，本次为未经重排的向量召回结果）', text)
+        self.assertNotIn('score:', text)
+        self.assertEqual(text.count('shared knowledge'), 1)
+        self.assertIn('（同上文 Query 1 [1]，完整知识说明已展示，此处不重复输出）', text)
+        self.assertIn('extra knowledge', text)
+
+    async def test_search_partial_timeout_preserves_completed_repo_results(self):
+        async def search(project_path, query, top_k):
+            if project_path.endswith('slow'):
+                await asyncio.sleep(1.0)
+            return [SearchResultPoint(0.9, f'{project_path}/a.py', 'fast result')]
+
+        res = await handle_codebase_search(
+            {'queries': [{'query': 'task', 'git_repo_paths': ['G:/fast', 'G:/slow']}]},
+            SimpleNamespace(search=search, search_timeout_seconds=0.05),
+        )
+        text = res[0].text
+        self.assertIn('fast result', text)
+        self.assertIn('⚠ 查询失败: Search timed out after 0.05s', text)
 
 
 class ContextResultTextTest(unittest.IsolatedAsyncioTestCase):

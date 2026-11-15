@@ -220,6 +220,7 @@ class QdrantStorageService:
         project_id: str,
         file_version_id: str,
         points_data: List[PointData],
+        replace_existing: bool = False,
     ) -> bool:
         """Write Points for a file_version_id with deterministic point ids.
 
@@ -227,6 +228,9 @@ class QdrantStorageService:
             project_id: Project UUID for multi-tenant isolation.
             file_version_id: Content-addressed file version hash.
             points_data: List of chunks to store.
+            replace_existing: When True, delete any prior knowledge sets for the
+                same ``(project_id, file_version_id)`` after the new points finish
+                upserting so stale chunks are never left behind or preferred.
 
         Returns:
             True if successful.
@@ -275,7 +279,8 @@ class QdrantStorageService:
                     for idx, pd in enumerate(points_data)
                 ]
 
-                # Upsert in batches
+                # Upsert new complete knowledge set first so crashes never leave
+                # the file version without a readable set.
                 batch_size = self._config.upsert_batch_size
                 for i in range(0, len(points), batch_size):
                     batch = points[i : i + batch_size]
@@ -285,12 +290,38 @@ class QdrantStorageService:
                         wait=True,
                     )
 
+                if replace_existing:
+                    stale_filter = models.Filter(
+                        must=[
+                            models.FieldCondition(
+                                key="project_id",
+                                match=models.MatchValue(value=project_id),
+                            ),
+                            models.FieldCondition(
+                                key="file_version_id",
+                                match=models.MatchValue(value=file_version_id),
+                            ),
+                        ],
+                        must_not=[
+                            models.FieldCondition(
+                                key="knowledge_set_id",
+                                match=models.MatchValue(value=knowledge_set_id),
+                            ),
+                        ],
+                    )
+                    await self._client.delete(
+                        collection_name=collection,
+                        points_selector=models.FilterSelector(filter=stale_filter),
+                        wait=True,
+                    )
+
             logger.info(
                 "upsert_file_points",
                 project_id=project_id,
                 file_version_id=file_version_id[:16],
                 points_count=len(points_data),
                 knowledge_set_id=knowledge_set_id[:16],
+                replace_existing=replace_existing,
             )
             return True
 

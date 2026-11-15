@@ -45,7 +45,7 @@
 | `FEAT-MCPS-02` | 两阶段检索引擎 | 两阶段检索, 召回, 重排, reranker, Jev, 自愈重试 | `.agent/01-business-and-features/domain-mcp-service.md#FEAT-MCPS-02` | 无 |
 | `FEAT-MCPS-03` | 仓库根契约校验 | git_repo_path, 仓库根, project_id, 不上溯, ProjectNotRegistered | `.agent/01-business-and-features/domain-mcp-service.md#FEAT-MCPS-03` | `.agent/04-tech-decisions/tech-moved-repo-heal.md` |
 | `FEAT-MCPS-04` | 已提交知识查询 | get_file_knowledge, 知识查询, 严格模式, HEAD 版本 | `.agent/01-business-and-features/domain-mcp-service.md#FEAT-MCPS-04` | 无 |
-| `FEAT-MCPS-05` | 知识提交 | add_file_knowledge, 受理, blob_hash, 未覆盖, accepted, 8192, 图片模态, 258 tokens | `.agent/01-business-and-features/domain-mcp-service.md#FEAT-MCPS-05` | `.agent/04-tech-decisions/tech-knowledge-outbox.md` |
+| `FEAT-MCPS-05` | 知识提交 | add_file_knowledge, 受理, blob_hash, 覆盖替换, accepted, 8192, 图片模态, 258 tokens | `.agent/01-business-and-features/domain-mcp-service.md#FEAT-MCPS-05` | `.agent/04-tech-decisions/tech-knowledge-outbox.md` |
 | `FEAT-MCPS-06` | 登记与忽略规则类北向工具 | project_status, list_projects, register_project, manage_project_ignore, 登记状态, 初始化中, 排除规则 | `.agent/01-business-and-features/domain-mcp-service.md#FEAT-MCPS-06` | 无 |
 | `FEAT-CE-01` | 深度上下文分析编排 | 上下文分析, 实现现状报告, submit_report, ripgrep, 多候选 | `.agent/01-business-and-features/domain-context-engine.md#FEAT-CE-01` | 无 |
 | `FEAT-CE-02` | 本地工具集与 rg 执行 | search_code, read_file, list_directory, rg, 行号 | `.agent/01-business-and-features/domain-context-engine.md#FEAT-CE-02` | 无 |

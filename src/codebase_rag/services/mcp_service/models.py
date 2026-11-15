@@ -14,16 +14,18 @@ class SearchResultPoint:
     """A single reranked search result returned to the MCP client.
 
     Contains only fields the client cares about:
-      - score: LLM reranker relevance score (0.0~1.0)
+      - score: relevance score (0.0~1.0)
       - file_path: absolute path (project_path + relative)
-      - business_description: full business description text
+      - business_description: full business description text (merged across matched chunks if multi-point)
       - file_type: "text" | "image"
+      - degraded: True when Stage 2 reranking failed/timed out and fell back to Stage 1 vector recall
     """
 
     score: float
     file_path: str
     business_description: str
     file_type: FileType = "text"
+    degraded: bool = False
 
 
 @dataclass
@@ -38,11 +40,13 @@ class RerankerScoreEntry:
 class CandidatePoint:
     """A candidate point from Stage 1 vector search, used as reranker input."""
 
-    id: str                 # file_version_id — unique point identifier
+    id: str                 # unique chunk/point identifier for reranking lookup
     file_path: str          # relative path from Qdrant
     business_description: str
     vector_score: float     # original vector similarity score
     file_type: FileType = "text"
+    file_version_id: str = ""
+    chunk_index: Optional[int] = None
 
 
 # =============================================================================

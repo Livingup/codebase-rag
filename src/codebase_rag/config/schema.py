@@ -480,6 +480,7 @@ class MCPRerankerConfig(BaseModel):
     recall_limit: int = 400             # max candidates from dense search (Stage 1)
     timeout: int = 60                   # reranker timeout in seconds (default 60s)
     max_rate_limit_retries: int = -1    # per-key 429 retry cap; -1 = unlimited
+    min_score: float = Field(default=0.3, ge=0.0, le=1.0)  # minimum reranker relevance score threshold
 
 
 class KnowledgeSubmissionConfig(BaseModel):

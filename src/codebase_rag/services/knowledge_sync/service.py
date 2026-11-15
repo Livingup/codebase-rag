@@ -73,6 +73,7 @@ class KnowledgeSyncService:
         update_latest: bool = True,
         update_memory: bool = True,
         replace_existing_job: bool = False,
+        overwrite_existing: bool = False,
         repo_key: Optional[str] = None,
     ) -> KnowledgeSyncResult:
         self._check_initialized()
@@ -94,6 +95,9 @@ class KnowledgeSyncService:
                             published=False,
                             cancelled_stale=True,
                         )
+                    if overwrite_existing and not current.overwrite_existing:
+                        current.overwrite_existing = True
+                        self._store.put_job(current)
                     result = await self._publish_locked(
                         current,
                         update_memory=update_memory,
@@ -114,6 +118,7 @@ class KnowledgeSyncService:
                     source=source,
                     points=points,
                     old_file_version_id=old_file_version_id,
+                    overwrite_existing=overwrite_existing,
                 )
                 self._store.put_job(job)
                 result = await self._publish_locked(
@@ -136,6 +141,25 @@ class KnowledgeSyncService:
         self._check_initialized()
         lock_key = self._version_lock_key(project_id, file_version_id)
         async with self._version_locks[lock_key]:
+            job = self._store.get_job(project_id, file_version_id)
+            if job is not None and job.overwrite_existing:
+                if job.status == "cancelled":
+                    return KnowledgeSyncResult(
+                        file_version_id=file_version_id,
+                        points_count=0,
+                        published=False,
+                        cancelled_stale=True,
+                    )
+                result = await self._publish_locked(
+                    job, update_memory=update_memory, repo_key=repo_key,
+                )
+                if result.error and update_memory:
+                    await self._refresh_memory_best_effort(
+                        project_id, file_version_id, job.old_file_version_id,
+                        points=job.points, repo_key=repo_key,
+                    )
+                return result
+
             existing = await self._qdrant.check_existence(project_id, [file_version_id])
             if existing.get(file_version_id, False):
                 self._remove_job_best_effort(project_id, file_version_id)
@@ -149,7 +173,6 @@ class KnowledgeSyncService:
                     published=False,
                     skipped_existing=True,
                 )
-            job = self._store.get_job(project_id, file_version_id)
             if job is None:
                 return KnowledgeSyncResult(
                     file_version_id=file_version_id,
@@ -281,9 +304,12 @@ class KnowledgeSyncService:
         )
         if handle is None:
             return
-        if old_file_version_id:
-            await self._memory.delete_points_by_file_version(handle, [old_file_version_id])
         records = await self._qdrant.get_file_points(project_id, file_version_id)
+        fvids_to_delete = list(dict.fromkeys(
+            f for f in (old_file_version_id, file_version_id if records else None) if f
+        ))
+        if fvids_to_delete:
+            await self._memory.delete_points_by_file_version(handle, fvids_to_delete)
         if records:
             await self._memory.upsert_points(handle, self._records_to_point_structs(records))
 
@@ -306,11 +332,14 @@ class KnowledgeSyncService:
         )
         if handle is None:
             return
-        if old_file_version_id:
-            await self._memory.delete_points_by_file_version(handle, [old_file_version_id])
         point_structs = self._point_data_to_point_structs(
             project_id, file_version_id, points_data,
         )
+        fvids_to_delete = list(dict.fromkeys(
+            f for f in (old_file_version_id, file_version_id if point_structs else None) if f
+        ))
+        if fvids_to_delete:
+            await self._memory.delete_points_by_file_version(handle, fvids_to_delete)
         if point_structs:
             await self._memory.upsert_points(handle, point_structs)
 
@@ -335,14 +364,24 @@ class KnowledgeSyncService:
                 cancelled_stale=True,
             )
         try:
-            existing = await self._qdrant.check_existence(
-                job.project_id, [job.file_version_id],
-            )
-            skipped_existing = existing.get(job.file_version_id, False)
-            if not skipped_existing:
-                confirmed = await self._qdrant.upsert_file_points(
-                    job.project_id, job.file_version_id, job.points,
+            skipped_existing = False
+            if not job.overwrite_existing:
+                existing = await self._qdrant.check_existence(
+                    job.project_id, [job.file_version_id],
                 )
+                skipped_existing = existing.get(job.file_version_id, False)
+            if not skipped_existing:
+                if job.overwrite_existing:
+                    confirmed = await self._qdrant.upsert_file_points(
+                        job.project_id,
+                        job.file_version_id,
+                        job.points,
+                        replace_existing=True,
+                    )
+                else:
+                    confirmed = await self._qdrant.upsert_file_points(
+                        job.project_id, job.file_version_id, job.points,
+                    )
                 if confirmed is not True:
                     raise RuntimeError("Knowledge write was not confirmed.")
         except Exception as e:

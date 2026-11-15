@@ -407,6 +407,14 @@ class MemoryQdrantService:
             p = pt.payload or {}
             raw_ft = p.get("file_type", "text")
             file_type = "image" if raw_ft == "image" else "text"
+            raw_pt_id = getattr(pt, "id", None)
+            point_id = str(raw_pt_id) if raw_pt_id is not None else ""
+            raw_ci = p.get("chunk_index")
+            chunk_index = (
+                raw_ci
+                if isinstance(raw_ci, int) and not isinstance(raw_ci, bool)
+                else None
+            )
             results.append(SearchResult(
                 score=score,
                 file_version_id=p.get("file_version_id", ""),
@@ -415,6 +423,8 @@ class MemoryQdrantService:
                 entity_name=p.get("entity_name", ""),
                 business_description=p.get("business_description", ""),
                 file_type=file_type,
+                point_id=point_id,
+                chunk_index=chunk_index,
             ))
 
         elapsed = time.monotonic() - start

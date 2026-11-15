@@ -19,10 +19,11 @@
 - **业务目标**：一次调用并发执行多条自然语言查询 × 多仓库的语义搜索，结果按"查询→仓库"两层分组返回，并对命中的图片类型知识点附带返回 MCP `ImageContent` 多模态内容。
 - **当前生效的业务需求约束（Current Truth Rules）**：
   1. [输入契约]：必填 `queries`（数组）；每条 query 必填 `git_repo_paths`（仓库根绝对路径数组）与 `query`；可选 `top_k`（缺省取 10，统一 `min(top_k, 50)` 截断）；缺参抛 `ValueError("Missing required parameter: 'queries'.")` 等。
-  2. [并发与超时]：全部 `(query×repo)` 组合经 `asyncio.gather(return_exceptions=True)` 并发；IF 整体超过 120s（硬编码）THEN 所有未完成任务按 `TimeoutError("Search timed out after 120s")` 记为该仓库失败。
+  2. [并发与部分超时隔离]：全部 `(query×repo)` 组合经 `asyncio.create_task` + `asyncio.wait(timeout=search_timeout_seconds)` 并发执行（外层总超时动态取 `max(120.0, rerank_timeout + 30.0)`）；IF 触发超时 THEN 仅取消仍在等待的 `pending` 任务并记为 `TimeoutError("Search timed out after {timeout}s")`，已完成兄弟任务的结果完整保留不丢弃。
   3. [单项失败隔离]：单仓库异常写入该组 `error`（渲染"⚠ 查询失败"），不阻塞其他仓库。
   4. [空结果语义]：IF 总结果数与错误数均为 0 THEN 返回"本次检索未返回结果……这不表示源码中不存在相关实现"。
-  5. [多模态图片返回]：当命中的 `SearchResultPoint.file_type == "image"` 时，除在 `TextContent` 中输出计算出的文件绝对路径（标注 `[image]`）与 `business_description` 外，自动读取对应仓库图片并追加 `ImageContent(type="image", data=base64, mimeType="image/png"|"image/jpeg")` 返回给客户端。
+  5. [交叉去重与降级标注]：同一响应内跨 query 若同一 `(repo_path, file_path)` 返回相同 `business_description`，仅在首次命中展示正文，后续保留顺序位并引用 `Query {idx} [{item}]` 不重复输出；若仓库结果含 `degraded=True`，仓库标题追加 `（⚠ 语义重排超时或失败，本次为未经重排的向量召回结果）`；严禁输出 `score:` 等原始分数文本。
+  6. [多模态图片返回]：当命中的 `SearchResultPoint.file_type == "image"` 时，除在 `TextContent` 中输出计算出的文件绝对路径（标注 `[image]`）与 `business_description` 外，自动读取对应仓库图片并追加 `ImageContent(type="image", data=base64, mimeType="image/png"|"image/jpeg")` 返回给客户端。
 - **级联依赖功能单元（Cascade Links）**：FEAT-MCPS-02（单仓检索引擎）、FEAT-MCPS-03（project_id 解析）、FEAT-GIT-03（读取仓库图片字节）。
 - **关联外部索引指针**：
   - 前端目前 UI 现状：无
@@ -36,9 +37,9 @@
 - **当前生效的业务需求约束（Current Truth Rules）**：
   1. [Stage 1 召回]：query 经 `embedding.embed([query], is_query=True)` 向量化（`gemini-embedding-2` `RETRIEVAL_QUERY`）→ `dense_search(repo_key, top_k=recall_limit=400)`——`repo_key` 为调用方仓库根的规范化键（`project_id` 仍从 `.git` 缓存解析用于分区与自愈信号）。
   2. [无实例自愈重试]：IF 抛 `NoActiveInstanceError` THEN 同步自愈重试一次——调移动自愈 handler；自愈失败或重试仍抛错 THEN 转 `ProjectNotIndexedError`（"no active index and lazy rebuild failed. Ensure the project is registered..."）；IF 召回为空 THEN 返回 `[]`。
-  3. [跳过重排]：IF 召回数 ≤ `top_k` THEN 跳过重排直接按向量分返回（`reason="candidates_leq_top_k"`），保留 `file_type`。
-  4. [Stage 2 重排]：`pick_n = min(top_k+5, 候选数)`；重排器基于候选点的 `business_description` 按 `providers` priority 顺序迭代：`api_format=="jev"` 走 `JevRerankerClient`，否则走 Agent 工具调用式重排（`submit_scores`/`end_task` 工具，分数 clamp 到 `[0,1]`，同一 id 取最高分）；单 provider 失败降级下一个；全部耗尽抛 `RerankerError`。
-  5. [超时回退]：重排经 `asyncio.wait_for`（默认 60s）；超时或失败回退未重排的 `top_k`。
+  3. [候选构造与跳过重排]：`_build_candidates` 为每条命中生成无碰撞 `CandidatePoint.id`（优先 `point_id`，否则 `{file_version_id}#chunk:{chunk_index}`，仍碰撞再加 `#dup:{idx}`），防止同一文件多分片互相覆盖；IF 候选数 ≤ `top_k` THEN 跳过重排直接按同文件去重归并返回（`reason="candidates_leq_top_k"`、`degraded=False`）。
+  4. [Stage 2 重排]：`_compute_pick_n` 在存在多分片文件时按重复比例放宽候选评分名额至 `[top_k+5, min(候选数, top_k*3)]`；单次查询的**全部候选集完整放入同一次上下文**整体排序打分（**严禁对单条查询拆批/并发分批重排**），候选除 `id`、`business_description` 外携带 `file_path` 与可选 `chunk_index`，Prompt 与 `submit_scores` 工具描述均约束通览全局在统一尺度下公平打分并一次性提交、宁缺毋滥（无关候选不强行凑数）；按 `providers` priority 顺序迭代：`api_format=="jev"` 走 `JevRerankerClient`，否则走 Agent 工具调用式重排（`submit_scores`/`end_task`，分数 clamp 到 `[0,1]`，同一 id 取最高分；未调用任一工具且无有效评分直接退出抛 `RerankerError`，显式调用 `end_task` 允许零分返回空集）；单 provider 失败降级下一个；全部耗尽抛 `RerankerError`。
+  5. [过滤、同文件归并与超时回退]：按 `min_score`（默认 `0.3`）过滤低分候选后以 `(rerank_score, vector_score)` 双键降序；对同一 `file_path` 命中的多个相关分片按 `chunk_index` 升序去重归并（仅保留达到同文件最高分 50% 的分片；Stage 1 回退按向量分 85% 过滤），按不同文件计满 `top_k`；Stage 2 经 `asyncio.wait_for`（默认 `60s`）超时或失败时回退未重排同文件归并 `top_k` 并标记 `degraded=True`。
   6. [路径规范化]：结果 `file_path` 以 `os.path.join(project_path, rel)` 规范化为绝对路径，并保留 `file_type`。
 - **级联依赖功能单元（Cascade Links）**：FEAT-EMB-02（查询向量化）、FEAT-MQ-02（稠密向量检索）、FEAT-MQ-05（懒重建）、FEAT-AG-03（Agent 式重排）、FEAT-MGMT-02（自愈 handler）。
 - **关联外部索引指针**：
@@ -81,11 +82,11 @@
 - **业务目标**：受理客户端提交的文件版本知识说明（支持文本文件与 `.png`/`.jpg`/`.jpeg` 图片文件）。
 - **当前生效的业务需求约束（Current Truth Rules）**：
   1. [输入契约]：必填 `git_repo_path`、`file_path`、`blob_hash`（工作区内容的 Git blob SHA-1）、`knowledge_descriptions`（非空字符串数组，逐条校验非空）；工具描述明确声明仅支持文本文件与 `.png` / `.jpg` / `.jpeg` 图片文件（单张图片 ≤ 20MB），无需传入 `file_type`，由服务端自动识别。
-  2. [忽略规则与模态校验]：先校验 `is_file_ignored`（命中全局 `exclude_patterns` 或 `.git/codebase-rag/ignore` 则直接拦截并返回提示该文件在排除规则中，如果确实需要添加知识点请先通过 `manage_project_ignore` 工具修改排除规则）；复算工作区 `blob_hash`；再通过 `get_workdir_file_bytes` + `detect_file_modality` 自动识别 `file_type`（`"text"` 或 `"image"`，若为 `"unsupported_binary"` 则报错拒绝）。
+  2. [忽略规则、模态校验与不跳过已有版本]：先校验 `is_file_ignored`（命中全局 `exclude_patterns` 或 `.git/codebase-rag/ignore` 则直接拦截并返回提示该文件在排除规则中，如果确实需要添加知识点请先通过 `manage_project_ignore` 工具修改排除规则）；复算工作区 `blob_hash`；再通过 `get_workdir_file_bytes` + `detect_file_modality` 自动识别 `file_type`（`"text"` 或 `"image"`，若为 `"unsupported_binary"` 则报错拒绝）。不再因同一 `file_version_id` 在 Qdrant 已存在而 pre-embedding 快路径跳过，始终走向量化与 `submit_points(..., replace_existing_job=True, overwrite_existing=True)` 覆盖替换已有版本知识点（工具描述亦明确说明同版本将被新内容替换）。
   3. [8192 Token 门禁与多模态嵌入]：逐条校验 `count_tokens(desc) + (258 if file_type == "image" else 0) <= point_token_limit (8192)`；当 `file_type == "image"` 时，对每条 `business_description` 构造 `MultimodalEmbedInput(text=desc, image_bytes=raw_bytes, mime_type=mime_type)`，将「文字描述 + 原始图片」一起送入 `gemini-embedding-2` 生成多模态向量，并在 `PointData` 中记录 `file_type="image"`。
-  4. [受理 outcome 判定]：仅 `skipped_existing` → `unchanged`（表达为"该文件版本已有知识，本次未覆盖已有内容"）；仅 `published` → `accepted`（"知识提交已受理……无需重复提交；不代表立即可检索"）；`retry_saved` 且 `can_retry_pending()` → 也算 `accepted`；`cancelled_stale` → `McpServiceError`"该文件版本已被后续提交替代……"；其余 → "服务未能确认可继续处理本次知识，请稍后重试相同文件版本；无需因此重建索引"。
+  4. [受理 outcome 判定]：仅 `published` → `accepted`（"知识提交已受理……无需重复提交；不代表立即可检索"）；`retry_saved` 且 `can_retry_pending()` → 也算 `accepted`；若同步器实际返回仅 `skipped_existing`（防御性语义诚实兜底）→ `unchanged`（"该文件版本已有知识，本次未覆盖已有内容"）；`cancelled_stale` → `McpServiceError`"该文件版本已被后续提交替代……"；其余 → "服务未能确认可继续处理本次知识，请稍后重试相同文件版本；无需因此重建索引"。
   5. [版本一致性]：返回的 `file_version_id` 与期望不一致 → `McpServiceError`；展示层失败走 `isError=True`。
-- **级联依赖功能单元（Cascade Links）**：FEAT-GIT-02（is_file_ignored / detect_file_modality）、FEAT-GIT-03（get_workdir_blob_hash / get_workdir_file_bytes）、FEAT-EMB-02（count_tokens / embed）、FEAT-KS-03（try_skip_existing_file_version）、FEAT-KS-01（submit_points）、FEAT-KS-02（can_retry_pending）。
+- **级联依赖功能单元（Cascade Links）**：FEAT-GIT-02（is_file_ignored / detect_file_modality）、FEAT-GIT-03（get_workdir_blob_hash / get_workdir_file_bytes）、FEAT-EMB-02（count_tokens / embed）、FEAT-KS-01（submit_points 覆盖写入）、FEAT-KS-02（can_retry_pending）。
 - **关联外部索引指针**：
   - 前端目前 UI 现状：无
   - 技术架构抉择：`.agent/04-tech-decisions/tech-knowledge-outbox.md`
@@ -118,4 +119,5 @@
 | 单条知识点 token 上限 | 8192 | `mcp.knowledge_submission.point_token_limit` |
 | 召回上限 recall_limit | 400 | `mcp.reranker.recall_limit` |
 | 重排超时 | 60s | `mcp.reranker.timeout` |
-| 多仓搜索总超时 | 120s | server.py 硬编码 |
+| 重排最低相关性阈值 min_score | 0.3 | `mcp.reranker.min_score` |
+| 多仓搜索总超时 | max(120s, rerank_timeout + 30s) | `McpService.search_timeout_seconds` |

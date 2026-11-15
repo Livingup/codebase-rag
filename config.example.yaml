@@ -707,5 +707,6 @@ mcp:
     recall_limit: 80                    # Stage 1 向量召回最大候选数
     timeout: 600                          # 重排序 agent 超时（秒，10 分钟）
     max_rate_limit_retries: 1            # 单 key 429 重试上限；-1 = 无限（受 timeout 约束）
+    min_score: 0.3                       # 重排序最低相关性分数门槛（0.0~1.0，低于此阈值过滤）
   knowledge_submission:
     point_token_limit: 8192              # 单条知识描述最大 tokens（含图片固定 258 tokens）

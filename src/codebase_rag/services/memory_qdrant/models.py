@@ -29,6 +29,8 @@ class SearchResult:
     entity_name: str
     business_description: str
     file_type: FileType = "text"
+    point_id: str = ""
+    chunk_index: Optional[int] = None
 
 
 @dataclass(frozen=True)

@@ -362,6 +362,38 @@ class MemoryQdrantConcurrencyTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(first, self.service._cache)
         self.assertEqual(self.service._loading, {second})
 
+    async def test_dense_search_populates_point_id_and_valid_chunk_index(self) -> None:
+        handle = await self.service.create_instance("project-1", "main", "commit")
+        points = [
+            models.PointStruct(
+                id="11111111-1111-1111-1111-111111111111",
+                vector={"dense": [1.0, 0.0]},
+                payload={
+                    "file_version_id": "fv-1",
+                    "file_path": "src/big.py",
+                    "chunk_index": 2,
+                },
+            ),
+            models.PointStruct(
+                id="22222222-2222-2222-2222-222222222222",
+                vector={"dense": [0.9, 0.1]},
+                payload={
+                    "file_version_id": "fv-2",
+                    "file_path": "src/bad_chunk.py",
+                    "chunk_index": True,
+                },
+            ),
+        ]
+        await self.service.upsert_points(handle, points)
+        await self.service.set_active_handle(handle)
+
+        results = await self.service.dense_search("project-1", [1.0, 0.0], top_k=5)
+        by_path = {r.file_path: r for r in results}
+        self.assertEqual(by_path["src/big.py"].point_id, "11111111-1111-1111-1111-111111111111")
+        self.assertEqual(by_path["src/big.py"].chunk_index, 2)
+        self.assertEqual(by_path["src/bad_chunk.py"].point_id, "22222222-2222-2222-2222-222222222222")
+        self.assertIsNone(by_path["src/bad_chunk.py"].chunk_index)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import os
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from mcp.server import Server
 from mcp.types import (
@@ -160,12 +160,12 @@ TOOL_DEFINITIONS: list[Tool] = [
         description=(
             "提交单个文件版本的知识点描述。"
             "用于编程 Agent 修改或创建文件后、git commit 之前，"
-            "主动提供该文件当前工作区版本的业务知识描述。"
+            "或重新整理文件知识点时，主动提供该文件当前工作区版本的业务知识描述。"
             "仅支持文本文件与 .png / .jpg / .jpeg 图片文件（单张图片不超过 20MB）。"
             "单条知识点最大支持 8192 tokens（图片文件每条知识点固定占用 258 图片 tokens，服务端对每条知识点以「文字描述 + 原始图片」一起生成多模态向量）。"
             "调用方必须提供当前文件内容对应的 git blob hash，"
             "后端会校验 blob_hash、自动识别文件类型（text / image）、生成嵌入向量并通过统一同步协调器落地。"
-            "已受理不代表立即可检索；同一文件版本已有知识时不覆盖已有内容。\n"
+            "已受理不代表立即可检索；同一文件版本已有知识时，将用本次提交的新内容覆盖替换已有知识点。\n"
             "注意：若目标文件在排除规则中（命中全局 exclude_patterns 或仓库 .git/codebase-rag/ignore），提交将被服务端直接拦截拒绝；"
             "如确需建立知识库，需先通过 manage_project_ignore 工具调整排除规则。"
         ),
@@ -358,16 +358,41 @@ async def handle_codebase_search(
             )
             task_index.append((q_idx, r_idx))
 
-    try:
-        all_results = await asyncio.wait_for(
-            asyncio.gather(*tasks, return_exceptions=True),
-            timeout=120.0,
+    raw_timeout = getattr(mcp_service, "search_timeout_seconds", 120.0)
+    search_timeout = (
+        float(raw_timeout)
+        if isinstance(raw_timeout, (int, float)) and raw_timeout > 0
+        else 120.0
+    )
+
+    # Run all (query × repo) tasks concurrently so slow/timed-out tasks do not
+    # discard results already completed by sibling tasks.
+    async_tasks = [asyncio.create_task(coro) for coro in tasks]
+    done, pending = await asyncio.wait(async_tasks, timeout=search_timeout)
+
+    if pending:
+        logger.error(
+            "handle_codebase_search_timeout",
+            queries_count=len(queries),
+            tasks_count=len(async_tasks),
+            timed_out_count=len(pending),
+            timeout_seconds=search_timeout,
         )
-    except asyncio.TimeoutError:
-        logger.error("handle_codebase_search_timeout", queries_count=len(queries), tasks_count=len(tasks))
-        all_results = [
-            TimeoutError("Search timed out after 120s") for _ in tasks
-        ]
+        for t in pending:
+            t.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+    pending_set = set(pending)
+    all_results: list = []
+    for t in async_tasks:
+        if t in pending_set:
+            all_results.append(TimeoutError(f"Search timed out after {search_timeout:g}s"))
+        else:
+            exc = t.exception()
+            if exc is not None:
+                all_results.append(exc)
+            else:
+                all_results.append(t.result())
 
     # Assemble grouped results
     grouped: List[QuerySearchGroup] = []
@@ -744,6 +769,7 @@ def _format_grouped_results(groups: List[QuerySearchGroup]) -> str:
         )
 
     parts: List[str] = []
+    seen_descriptions: Dict[Tuple[str, str, str], str] = {}
 
     for q_idx, qg in enumerate(groups):
         parts.append(f"# Query {q_idx + 1}: \"{qg.query}\"\n")
@@ -759,16 +785,36 @@ def _format_grouped_results(groups: List[QuerySearchGroup]) -> str:
                 continue
 
             count = len(rg.results)
+            degraded = any(getattr(r, "degraded", False) for r in rg.results)
+            degraded_note = (
+                "（⚠ 语义重排超时或失败，本次为未经重排的向量召回结果）"
+                if degraded
+                else ""
+            )
             parts.append(
-                f"## Repo: {repo_name} ({rg.repo_path}) — 本次返回 {count} 条\n"
+                f"## Repo: {repo_name} ({rg.repo_path}) — 本次返回 {count} 条{degraded_note}\n"
             )
 
+            norm_repo = os.path.normpath(rg.repo_path)
             for i, r in enumerate(rg.results, 1):
                 file_type_tag = " [image]" if getattr(r, "file_type", "text") == "image" else ""
-                parts.append(
-                    f"### [{i}] {r.file_path}{file_type_tag}\n\n"
-                    f"{r.business_description}\n"
+                dedup_key = (
+                    norm_repo,
+                    os.path.normpath(r.file_path),
+                    r.business_description,
                 )
+                first_ref = seen_descriptions.get(dedup_key)
+                if first_ref is not None:
+                    parts.append(
+                        f"### [{i}] {r.file_path}{file_type_tag}\n\n"
+                        f"（同上文 {first_ref}，完整知识说明已展示，此处不重复输出）\n"
+                    )
+                else:
+                    seen_descriptions[dedup_key] = f"Query {q_idx + 1} [{i}]"
+                    parts.append(
+                        f"### [{i}] {r.file_path}{file_type_tag}\n\n"
+                        f"{r.business_description}\n"
+                    )
 
     return "\n".join(parts)
 

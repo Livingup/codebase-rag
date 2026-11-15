@@ -25,6 +25,7 @@ class KnowledgeSyncJob:
     points: List[PointData]
     status: KnowledgeSyncStatus = "ready"
     old_file_version_id: Optional[str] = None
+    overwrite_existing: bool = False
     retry_count: int = 0
     last_error: str = ""
     created_at: float = 0.0

@@ -103,6 +103,7 @@ class _KnowledgeSync:
         update_latest: bool = True,
         update_memory: bool = True,
         replace_existing_job: bool = False,
+        overwrite_existing: bool = False,
         repo_key: str | None = None,
     ) -> KnowledgeSyncResult:
         self.submit_calls.append(
@@ -117,6 +118,7 @@ class _KnowledgeSync:
                 "update_latest": update_latest,
                 "update_memory": update_memory,
                 "replace_existing_job": replace_existing_job,
+                "overwrite_existing": overwrite_existing,
             }
         )
         if self.submit_result is not None:
@@ -136,7 +138,7 @@ def _create_project_path(tmp: str, project_id: str = "project-1") -> str:
 
 
 class McpAddFileKnowledgeTest(unittest.IsolatedAsyncioTestCase):
-    async def test_fast_skips_existing_file_version_without_token_count_or_embedding(self) -> None:
+    async def test_existing_file_version_is_overwritten_instead_of_skipped(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project_path = _create_project_path(tmp)
             file_path = "src/example.py"
@@ -160,22 +162,26 @@ class McpAddFileKnowledgeTest(unittest.IsolatedAsyncioTestCase):
             )
 
             result = await service.add_file_knowledge(
-                project_path, file_path, blob_hash, ["existing knowledge"],
+                project_path, file_path, blob_hash, ["updated knowledge"],
             )
 
             self.assertEqual(len(result.succeeded), 1)
             self.assertEqual(len(result.failed), 0)
             self.assertEqual(result.succeeded[0].points_count, 1)
-            self.assertEqual(result.succeeded[0].outcome, "unchanged")
-            self.assertEqual(embedding.count_tokens_calls, 0)
-            self.assertEqual(embedding.embed_calls, 0)
-            self.assertEqual(len(knowledge_sync.submit_calls), 0)
-            self.assertEqual(len(knowledge_sync.try_skip_calls), 1)
-            self.assertEqual(knowledge_sync.try_skip_calls[0]["file_version_id"], file_version_id)
-            self.assertTrue(knowledge_sync.try_skip_calls[0]["update_latest"])
-            self.assertTrue(knowledge_sync.try_skip_calls[0]["update_memory"])
+            self.assertEqual(result.succeeded[0].outcome, "accepted")
+            self.assertEqual(embedding.count_tokens_calls, 1)
+            self.assertEqual(embedding.embed_calls, 1)
+            self.assertEqual(len(knowledge_sync.try_skip_calls), 0)
+            self.assertEqual(len(knowledge_sync.submit_calls), 1)
+            submit_call = knowledge_sync.submit_calls[0]
+            self.assertEqual(submit_call["file_version_id"], file_version_id)
+            self.assertEqual(submit_call["source"], "client_submit")
+            self.assertTrue(submit_call["update_latest"])
+            self.assertTrue(submit_call["update_memory"])
+            self.assertTrue(submit_call["replace_existing_job"])
+            self.assertTrue(submit_call["overwrite_existing"])
 
-    async def test_blob_hash_mismatch_fails_before_fast_skip(self) -> None:
+    async def test_blob_hash_mismatch_fails_before_embedding_or_submit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project_path = _create_project_path(tmp)
             file_path = "src/example.py"
@@ -238,7 +244,7 @@ class McpAddFileKnowledgeTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.succeeded[0].outcome, "accepted")
             self.assertEqual(embedding.count_tokens_calls, 1)
             self.assertEqual(embedding.embed_calls, 1)
-            self.assertEqual(len(knowledge_sync.try_skip_calls), 1)
+            self.assertEqual(len(knowledge_sync.try_skip_calls), 0)
             self.assertEqual(len(knowledge_sync.submit_calls), 1)
             submit_call = knowledge_sync.submit_calls[0]
             self.assertEqual(submit_call["file_version_id"], file_version_id)
@@ -246,6 +252,7 @@ class McpAddFileKnowledgeTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(submit_call["update_latest"])
             self.assertTrue(submit_call["update_memory"])
             self.assertTrue(submit_call["replace_existing_job"])
+            self.assertTrue(submit_call["overwrite_existing"])
 
     async def test_acceptance_requires_consistent_evidence_and_running_retry(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -330,15 +337,9 @@ class McpAddFileKnowledgeTest(unittest.IsolatedAsyncioTestCase):
             rel_file_path = "src/example.py"
             blob_hash = "abc123"
             file_version_id = compute_file_version_id(rel_file_path, blob_hash)
-            fast_result = KnowledgeSyncResult(
-                file_version_id=file_version_id,
-                points_count=1,
-                published=False,
-                skipped_existing=True,
-            )
             embedding = _Embedding()
             git_ops = _GitOps(blob_hash)
-            knowledge_sync = _KnowledgeSync(fast_result=fast_result)
+            knowledge_sync = _KnowledgeSync()
             service = McpService(
                 config_manager=_ConfigManager(),
                 embedding=embedding,
@@ -353,10 +354,14 @@ class McpAddFileKnowledgeTest(unittest.IsolatedAsyncioTestCase):
             )
 
             self.assertEqual(len(result.succeeded), 1)
+            self.assertEqual(result.succeeded[0].outcome, "accepted")
             self.assertEqual(result.succeeded[0].file_path, os.path.normpath(abs_file_path))
             self.assertEqual(git_ops.calls, [(project_path, "src/example.py")])
-            self.assertEqual(knowledge_sync.try_skip_calls[0]["file_path"], "src/example.py")
-            self.assertEqual(knowledge_sync.try_skip_calls[0]["file_version_id"], file_version_id)
+            self.assertEqual(len(knowledge_sync.try_skip_calls), 0)
+            self.assertEqual(len(knowledge_sync.submit_calls), 1)
+            self.assertEqual(knowledge_sync.submit_calls[0]["file_path"], "src/example.py")
+            self.assertEqual(knowledge_sync.submit_calls[0]["file_version_id"], file_version_id)
+            self.assertTrue(knowledge_sync.submit_calls[0]["overwrite_existing"])
 
     async def test_image_file_knowledge_uses_multimodal_embed_and_258_token_cost(self) -> None:
         from codebase_rag.common.types import MultimodalEmbedInput
@@ -530,6 +535,104 @@ class McpAddFileKnowledgeTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(res_exact_allowed.succeeded), 1)
             self.assertEqual(len(res_exact_allowed.failed), 0)
             self.assertEqual(res_exact_allowed.succeeded[0].outcome, "accepted")
+
+    async def test_add_file_knowledge_overwrites_same_blob_in_qdrant_and_memory(self) -> None:
+        import asyncio
+        from qdrant_client import AsyncQdrantClient, models
+        from codebase_rag.config.schema import (
+            HnswConfig,
+            MemoryCacheConfig,
+            MemoryInstanceConfig,
+            MemoryQdrantConfig,
+            VectorConfig,
+        )
+        from codebase_rag.common.paths import normalize_repo_key
+        from codebase_rag.services.knowledge_sync.store import KnowledgeSyncStore
+        from codebase_rag.services.memory_qdrant.service import MemoryQdrantService
+        from codebase_rag.services.qdrant_storage.service import QdrantStorageService
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project_path = _create_project_path(tmp, project_id="project-1")
+            file_path = "src/example.py"
+            blob_hash = "same-blob-hash"
+            fvid = compute_file_version_id(file_path, blob_hash)
+            repo_key = normalize_repo_key(project_path)
+
+            qdrant_client = AsyncQdrantClient(":memory:")
+            await qdrant_client.create_collection(
+                "test_coll",
+                vectors_config={"dense": models.VectorParams(size=2, distance=models.Distance.COSINE)},
+            )
+            qdrant = object.__new__(QdrantStorageService)
+            qdrant._initialized = True
+            qdrant._semaphore = asyncio.Semaphore(1)
+            qdrant._client = qdrant_client
+            qdrant._config_manager = SimpleNamespace(
+                config=SimpleNamespace(
+                    qdrant_storage=SimpleNamespace(
+                        collection=SimpleNamespace(name="test_coll", dense_vector=SimpleNamespace(name="dense")),
+                        upsert_batch_size=64,
+                        scroll_batch_size=64,
+                    )
+                )
+            )
+
+            mem_cfg = SimpleNamespace(
+                config=SimpleNamespace(
+                    memory_qdrant=MemoryQdrantConfig(
+                        cache=MemoryCacheConfig(max_branches=2, idle_timeout_minutes=0),
+                        instance=MemoryInstanceConfig(
+                            dense_vector=VectorConfig(size=2),
+                            hnsw_config=HnswConfig(enabled=False),
+                        ),
+                    )
+                )
+            )
+            memory = MemoryQdrantService(mem_cfg)
+            await memory.initialize()
+            await memory.create_instance(repo_key, "main", "head1", project_id="project-1")
+            await memory.set_active_instance(repo_key, "main", "head1")
+
+            store = KnowledgeSyncStore(str(Path(tmp) / "sync"))
+            sync = KnowledgeSyncService(mem_cfg, store, qdrant, memory)
+            await sync.initialize()
+
+            service = McpService(
+                config_manager=_ConfigManager(),
+                embedding=_Embedding(),
+                memory_qdrant=memory,
+                agent=SimpleNamespace(),
+                git_ops=_GitOps(blob_hash),
+                knowledge_sync=sync,
+            )
+
+            first = await service.add_file_knowledge(
+                project_path, file_path, blob_hash, ["old desc one", "old desc two"],
+            )
+            self.assertEqual(first.succeeded[0].outcome, "accepted")
+            self.assertEqual(first.succeeded[0].points_count, 2)
+
+            second = await service.add_file_knowledge(
+                project_path, file_path, blob_hash, ["new overwritten desc"],
+            )
+            self.assertEqual(len(second.failed), 0)
+            self.assertEqual(second.succeeded[0].outcome, "accepted")
+            self.assertEqual(second.succeeded[0].points_count, 1)
+
+            qdrant_records = await qdrant.get_file_points("project-1", fvid)
+            self.assertEqual(
+                [r.payload["business_description"] for r in qdrant_records],
+                ["new overwritten desc"],
+            )
+            mem_hits = await memory.dense_search(repo_key, [0.1, 0.2], top_k=10)
+            self.assertEqual(
+                [h.business_description for h in mem_hits],
+                ["new overwritten desc"],
+            )
+
+            await sync.shutdown()
+            await memory.shutdown()
+            await qdrant_client.close()
 
 class _Store:
     def __init__(self) -> None:
