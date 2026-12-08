@@ -91,4 +91,4 @@ config.example.yaml .env.example       # [配置模板] 仓库只留模板，真
 
 ## 5. 本项目无 UI 现状文档的说明
 
-本项目是纯后端服务；唯一界面是 `management_api/admin_ui.py` 内嵌的单页本地状态页（无设计稿/切图体系），其现状记录在 `.agent/01-business-and-features/domain-management-api.md` 的 `FEAT-MGMT-05`，故不建立 `.agent/03-ui-current-state/` 目录。
+本项目是纯后端服务；唯一界面是 `management_api/admin_ui.py` 内嵌的单页本地状态页（无设计稿/切图体系），其现状记录在 `.agent/01-business-and-features/domain-management-api.md` 的 `FEAT-MGMT-05`，故本项目不设 UI 现状目录（.agent/03-ui-current-state 不存在，任何文档不得把它写成既有目录或视觉资产）。

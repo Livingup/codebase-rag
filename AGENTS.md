@@ -687,27 +687,39 @@ Get-Content "${CODEBASE_RAG_DATA_DIR}\logs\service.stderr.log" -Tail 200 -Wait
 
 ## 12. Qdrant 向量数据库持久化约定
 
-当前 Codebase RAG 系统采用 **本地 Qdrant Docker 容器** 进行向量数据的持久化存储（访问地址为 `localhost:6333`）。本地持久化减少了对外部网络的依赖，提高了服务响应速度。
+当前 Codebase RAG 系统采用 **共享云端 Qdrant 实例** 作为向量数据的持久化后端：单集合 `codebase_dense_only`（对外经别名 `codebase` 访问，3072 维 Cosine 稠密向量），连接参数由 `.env` 的 `QDRANT_*` 注入，`config.yaml` 中 `prefer_grpc: false` 时服务走 REST。实际实例地址与密钥只落本机受控配置与受控备份，文档不保存明文。
 
-**云端 Qdrant 回退配置（文档不保存明文密钥与私有服务地址）：**
+**迁移时间线（运维事实）：** 2026-12-08 将向量数据持久化实例从本机 Docker Qdrant 容器迁移到共享云端 Qdrant 实例并完成切换：全量复制 `codebase_dense_only` 的 11532 个点（ID / payload / 稠密向量）并重建 7 个 payload 索引与 `codebase` 别名，逐点 SHA-256 全量比对一致后修改 `.env` 并重启 CodebaseRAG 服务，最终经管理 API 与 MCP `codebase_search` 实测检索正常。
+
+**本机 Docker 容器副本（已停用，仅作离线数据副本与应急回滚源）：**
+本机保留同一集合的 Docker 容器副本（`localhost:6333` / `localhost:6334`），它是切换到云端前的完整数据副本。该副本与云端副本的集合配置、payload 索引、别名字符串一致，点数量与逐点 SHA-256（规范化 payload + 稠密向量）已全量比对通过。本地实例已不再使用：它不是任何运行期后端，服务、脚本与其它本机工具都不得再以 `localhost:6333` 作为默认向量库。容器数据保留，但重启策略已从 `unless-stopped` 改为 `no` 并处于停止状态，**开机不再自动启动**；仅应急回滚时手动 `docker start qdrant-db`，用完 `docker stop qdrant-db`。
+
+**共享云端实例的运行约束：**
+- `QDRANT_HTTPS` 必须保持 `false`：该实例未启用 TLS，客户端按默认走 TLS 会握手失败；直接用 `QdrantClient` 连接时也须显式传 `https=False`。
+- `NO_PROXY` 必须包含该实例主机：`.env` 里的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 会被 `httpx` 读取（`src/codebase_rag/config/loader.py` 以 `load_dotenv(override=True)` 写入进程环境），不排除会让向量库流量绕本地代理。
+- 改动 `QDRANT_*` 后必须 `Restart-Service CodebaseRAG` 让进程环境生效；`POST /api/v1/config/reload` 只协调可热更新参数。
+- 是否命中预期实例用 `GET /api/v1/status/clients` 的 `qdrant` 条目核对（`endpoint`、`host`、`collection`、`api_key_configured`），不要靠日志推测。
+
+**Qdrant 连接参数保密约定（文档不保存明文密钥与私有服务地址）：**
 本仓库是公开仓库。`QDRANT_HOST`、`QDRANT_PORT`、`QDRANT_GRPC_PORT` 属于私有服务地址，与 `QDRANT_API_KEY` 同级保密：只保存在本机受控备份，**不得**复制到 `AGENTS.md`、Git 提交、Issue、聊天或日志中。文档只保留参数键名与占位符：
 
 ```env
 QDRANT_HOST=<从本机受控备份按需查询>
 QDRANT_PORT=<从本机受控备份按需查询>
 QDRANT_GRPC_PORT=<从本机受控备份按需查询>
-QDRANT_HTTPS=<从本机受控备份按需查询>
+QDRANT_HTTPS=false
 QDRANT_API_KEY=<从本机受控备份按需查询>
 ```
 
-迁移时保留了以下两个本机备份：
-- 正式数据目录备份（优先使用）：`C:\ProgramData\CodebaseRAG\config\.env.qdrant.bak`
-- 源码工作区备份（本地临时副本，不得加入 Git）：`G:\project\codebase-rag\.env.qdrant.bak`
+切换与迁移在本机保留了以下受控备份：
+- 切回本机容器（当前回滚基线，优先使用）：`C:\ProgramData\CodebaseRAG\config\.env.bak-<yyyyMMdd-HHmmss>-pre-cloud-qdrant`（切换到云端前的本地配置快照，`QDRANT_HOST=localhost`、`QDRANT_API_KEY` 为空、`QDRANT_HTTPS=false`）
+- 历史云端实例（正式数据目录）：`C:\ProgramData\CodebaseRAG\config\.env.qdrant.bak`
+- 历史云端实例（源码工作区本地临时副本，不得加入 Git）：`G:\project\codebase-rag\.env.qdrant.bak`
 
 在管理员 PowerShell 中查询。第一段只确认密钥是否存在，不显示内容；第二段仅在实际回退时执行，会把完整 Qdrant 配置（包括密钥）显示在当前受控终端：
 
 ```powershell
-$backup = 'C:\ProgramData\CodebaseRAG\config\.env.qdrant.bak'
+$backup = 'C:\ProgramData\CodebaseRAG\config\.env.bak-<yyyyMMdd-HHmmss>-pre-cloud-qdrant'
 if (-not (Test-Path -LiteralPath $backup)) {
     throw "Qdrant 回退备份不存在：$backup"
 }
