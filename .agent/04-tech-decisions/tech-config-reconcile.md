@@ -13,7 +13,7 @@
 - **执行协议**：reload 持锁 → 磁盘重读（config.yaml + 同目录 .env，overlay 优先于 os.environ，`${VAR}` 无值抛 ValueError）→ 先 detect_immutable_changes → 按 dict 注册顺序逐个执行 reconciler(old,new) → **任一失败抛异常中断且不 swap 配置** → 全部成功才替换内存 AppConfig。
 - **差量 reconcile 契约**（各服务自行 diff，只动变更部分）：
   - agent：provider 三向 diff；仅 max_concurrency 变化才重建信号量；Key 变化走 keypool.update_keys 保态。
-  - embedding：active_provider 切换才重建 provider+KeyPool；仅并发变化重建双信号量。
+  - embedding：active_provider 切换重建 provider+KeyPool；同 provider 下连接/模型参数（api_base_url、model_name、dimension、batch_size、request_timeout）变化时先构建新 provider 再 close 旧实例并用 update_keys 保态；仅 Key/并发变化不重建 provider。
   - mcp_client：仅"新增或配置对象不等"的 server 重新 discover，未变更的保留工具缓存。
   - qdrant_storage：连接参数变化平滑换客户端。
 - **不可变参数感知**：management_api.server.host/port、mcp.servers 各 (host,port) 集合、system.data_dir、system.log.level 发生变化 → 仅记 warning 并返回 requires_restart 与原因清单，不阻止配置生效、不在进程内热改、不引发服务中断。

@@ -8,8 +8,16 @@ import yaml
 
 from codebase_rag.common.keypool import KeyPool
 from codebase_rag.config.loader import ConfigManager, load_config, parse_env_file
-from codebase_rag.config.schema import AppConfig
+from codebase_rag.config.schema import (
+    ApiKeyConfig,
+    AppConfig,
+    DenseEmbeddingConfig,
+    EmbeddingConfig,
+    EmbeddingProviderConfig,
+)
 from codebase_rag.services.agent.service import AgentService
+from codebase_rag.services.embedding.providers.gemini import GeminiDenseProvider
+from codebase_rag.services.embedding.service import EmbeddingService
 from codebase_rag.services.management_api.models import ReloadConfigResponse
 
 
@@ -168,3 +176,103 @@ async def test_agent_service_reconcile():
         assert service._keypools["primary"].total_keys == 2
         assert service._keypools["secondary"].total_keys == 1
         assert service._provider_sems["primary"]._value == 10
+
+
+def _make_embedding_app_config(
+    *,
+    api_base_url: str = "https://generativelanguage.googleapis.com",
+    request_timeout: int = 30,
+    keys: list[str] | None = None,
+    max_concurrency: int = 3,
+) -> AppConfig:
+    key_list = [ApiKeyConfig(key=k) for k in (keys if keys is not None else ["k1"])]
+    return AppConfig(
+        embedding=EmbeddingConfig(
+            max_concurrency=max_concurrency,
+            dense=DenseEmbeddingConfig(
+                active_provider="gemini",
+                providers={
+                    "gemini": EmbeddingProviderConfig(
+                        api_base_url=api_base_url,
+                        model_name="gemini-embedding-2",
+                        dimension=3072,
+                        batch_size=100,
+                        max_tokens_per_text=8192,
+                        request_timeout=request_timeout,
+                        api_keys=key_list,
+                    )
+                },
+            ),
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_embedding_service_reconcile_rebuilds_provider_on_endpoint_change() -> None:
+    """Changing api_base_url or provider params on same provider rebuilds provider & preserves KeyPool."""
+    old_cfg = _make_embedding_app_config(
+        api_base_url="https://generativelanguage.googleapis.com",
+        request_timeout=30,
+        keys=["k1", "k2"],
+        max_concurrency=3,
+    )
+    new_cfg = _make_embedding_app_config(
+        api_base_url="https://proxy.example.com:8088",
+        request_timeout=45,
+        keys=["proxy-token"],
+        max_concurrency=5,
+    )
+
+    cm = ConfigManager.__new__(ConfigManager)
+    cm._config = old_cfg
+    cm._reconcilers = {}
+    service = EmbeddingService(cm)
+    with patch.object(GeminiDenseProvider, "health_check", new=AsyncMock(return_value=True)):
+        await service.initialize()
+
+    old_provider = service._dense_provider
+    old_keypool = service._dense_keypool
+    assert isinstance(old_provider, GeminiDenseProvider)
+    assert old_keypool is not None
+    assert old_keypool.total_keys == 2
+
+    old_provider.close = AsyncMock()
+    await service.reconcile(old_cfg, new_cfg)
+
+    old_provider.close.assert_awaited_once()
+    assert service._dense_provider is not old_provider
+    assert isinstance(service._dense_provider, GeminiDenseProvider)
+    assert service._dense_provider._api_base_url == "https://proxy.example.com:8088"
+    assert service._dense_provider._timeout == 45
+    assert service._dense_keypool is old_keypool
+    assert service._dense_keypool.total_keys == 1
+    assert service._dense_semaphore._value == 5
+
+
+@pytest.mark.asyncio
+async def test_embedding_service_reconcile_keeps_provider_when_only_keys_change() -> None:
+    """Changing only api_keys (or trailing slash in api_base_url) reuses existing provider instance."""
+    old_cfg = _make_embedding_app_config(
+        api_base_url="https://proxy.example.com:8088/",
+        request_timeout=45,
+        keys=["token-1"],
+    )
+    new_cfg = _make_embedding_app_config(
+        api_base_url="https://proxy.example.com:8088",
+        request_timeout=45,
+        keys=["token-1", "token-2"],
+    )
+
+    cm = ConfigManager.__new__(ConfigManager)
+    cm._config = old_cfg
+    cm._reconcilers = {}
+    service = EmbeddingService(cm)
+    with patch.object(GeminiDenseProvider, "health_check", new=AsyncMock(return_value=True)):
+        await service.initialize()
+
+    old_provider = service._dense_provider
+    await service.reconcile(old_cfg, new_cfg)
+
+    assert service._dense_provider is old_provider
+    assert service._dense_keypool is not None
+    assert service._dense_keypool.total_keys == 2

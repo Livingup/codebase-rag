@@ -33,7 +33,7 @@
   3. [检索/索引双任务类型]：`is_query=True` 时传 `taskType="RETRIEVAL_QUERY"`；`is_query=False` 时传 `taskType="RETRIEVAL_DOCUMENT"`。
   4. [合成接口]：`embed(inputs, is_query)` 返回仅含 `dense_vector` 的 `List[EmbeddingResult]`；`count_tokens` 对外提供 token 计数。
   5. [重试规则]：总尝试数 = `keypool.total_keys × max_retries`；429 判定（llm-sdk `LLMClientError.kind ∈ {RATE_LIMIT, OVERLOADED}` / `status_code==429` / `"429"` / `RESOURCE_EXHAUSTED` / `Too Many Requests`）→ 不 `report_failure` 仅退避（`delay=max(base_delay×backoff^(attempt%max_retries), 1.5)`）；非 429 → `report_failure` 计入熔断。
-  6. [热更新]：`max_concurrency` 变化重建信号量；`active_provider` 切换则 close 旧实例重建 provider+KeyPool；同 provider 仅 Key 变化则 `update_keys` 保态。
+  6. [热更新]：`max_concurrency` 变化重建信号量；`active_provider` 切换或同 provider 连接/模型参数（`api_base_url`、`model_name`、`dimension`、`batch_size`、`request_timeout`）变更时，先构造新 provider 实例再 close 旧实例，并相应重建（`active_provider` 切换）或 `update_keys` 保态（同 provider 参数变更）；仅 Key 或重试参数变化则保留 provider 实例并 `update_keys` 保态。
 - **级联依赖功能单元（Cascade Links）**：FEAT-COMMON-01（KeyPool）、FEAT-COMMON-02（TokenCounter）。
 - **关联外部索引指针**：
   - 前端目前 UI 现状：无

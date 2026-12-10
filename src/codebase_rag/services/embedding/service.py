@@ -127,6 +127,17 @@ class EmbeddingService:
             dense_keys=self._dense_keypool.healthy_keys,
         )
 
+    @staticmethod
+    def _provider_params_tuple(cfg) -> tuple:
+        """Return provider connection/model parameters requiring provider rebuild on change."""
+        return (
+            (cfg.api_base_url or "").rstrip("/"),
+            cfg.model_name,
+            cfg.dimension,
+            cfg.batch_size,
+            cfg.request_timeout,
+        )
+
     async def reconcile(self, old_config: AppConfig, new_config: AppConfig) -> None:
         """Reconcile embedding provider, KeyPool, and concurrency limits."""
         logger.info("embedding_service_reconciling")
@@ -144,19 +155,37 @@ class EmbeddingService:
         dense_cfg = new_emb.dense.providers.get(dense_name)
         if dense_cfg is not None:
             dense_keys = [k.key for k in dense_cfg.api_keys if k.key]
-            if dense_name != old_emb.dense.active_provider or self._dense_provider is None:
+            provider_switched = (
+                dense_name != old_emb.dense.active_provider or self._dense_provider is None
+            )
+            old_dense_cfg = self._dense_cfg or old_emb.dense.providers.get(dense_name)
+            provider_params_changed = (
+                old_dense_cfg is None
+                or self._provider_params_tuple(dense_cfg)
+                != self._provider_params_tuple(old_dense_cfg)
+            )
+            if provider_switched or provider_params_changed:
                 factory = _DENSE_PROVIDER_FACTORIES.get(dense_name)
                 if factory:
+                    # Build new provider first so instantiation failure preserves active state.
+                    new_provider = factory(dense_cfg)
                     if self._dense_provider and hasattr(self._dense_provider, "close"):
                         await self._dense_provider.close()
-                    self._dense_provider = factory(dense_cfg)
+                    self._dense_provider = new_provider
                     self._dense_cfg = dense_cfg
                     if dense_keys:
-                        self._dense_keypool = KeyPool(
-                            keys=dense_keys,
-                            cooldown_seconds=dense_cfg.retry.key_cooldown_seconds,
-                            max_consecutive_failures=dense_cfg.retry.max_retries_per_key,
-                        )
+                        if provider_switched or self._dense_keypool is None:
+                            self._dense_keypool = KeyPool(
+                                keys=dense_keys,
+                                cooldown_seconds=dense_cfg.retry.key_cooldown_seconds,
+                                max_consecutive_failures=dense_cfg.retry.max_retries_per_key,
+                            )
+                        else:
+                            await self._dense_keypool.update_keys(
+                                keys=dense_keys,
+                                cooldown_seconds=dense_cfg.retry.key_cooldown_seconds,
+                                max_consecutive_failures=dense_cfg.retry.max_retries_per_key,
+                            )
             elif dense_keys and self._dense_keypool:
                 self._dense_cfg = dense_cfg
                 await self._dense_keypool.update_keys(
@@ -164,6 +193,8 @@ class EmbeddingService:
                     cooldown_seconds=dense_cfg.retry.key_cooldown_seconds,
                     max_consecutive_failures=dense_cfg.retry.max_retries_per_key,
                 )
+            else:
+                self._dense_cfg = dense_cfg
 
         logger.info(
             "embedding_service_reconciled",
