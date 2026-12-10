@@ -4,7 +4,7 @@
 
 ## 1. 架构基线
 
-- 形态：Python 3.11 单进程 asyncio 单体，模块化 `XxxService` 服务架构；不引入 COLA/DDY 四层，不使用线程池执行业务逻辑（Git/rg 子进程除外）。
+- 形态：Python 3.11 单进程 asyncio 单体，模块化 `XxxService` 服务架构；不引入 COLA/DDY 四层，不使用线程池执行业务逻辑（Git 子进程除外）。
 - 命名：服务门面统一 `XxxService`（如 `WorkflowOrchestratorService`、`MemoryQdrantService`），由各域 `service.py` 承载；数据模型与异常分别由 `models.py`、`errors.py` 承载。
 - 组装：`src/codebase_rag/__main__.py` 是唯一组装根——服务按 Layer 0→3 依赖顺序构造，依赖通过构造函数注入，跨服务回调用 setter 在组装根接线。
 - 并发：单事件循环；内存实例缓存状态由单一 `asyncio.Lock` 保护；同项目 workflow 任务由 `ProjectTaskQueue` 串行、跨项目并行。
@@ -28,7 +28,7 @@ src/codebase_rag/
 │   ├── token_counter.py               #   Token 计数三级回退
 │   └── types.py                       #   跨服务公共类型
 ├── config/                            # [配置层]
-│   ├── schema.py                      #   AppConfig（pydantic）12 个顶层配置段
+│   ├── schema.py                      #   AppConfig（pydantic）11 个顶层配置段
 │   └── loader.py                      #   ConfigManager：YAML+.env 加载、${VAR} 解析、热重载 reconciler 协调
 └── services/                          # [服务域层] 每个子目录一个业务域
     ├── <domain>/
@@ -40,11 +40,10 @@ src/codebase_rag/
     │   │   ├── <name>.py              #     一个服务商一个文件，只做报文转换，协议由 pythonsdk（llm-sdk）承担
     │   │   └── llm_sdk_common.py      #     [agent 专用] llm-sdk 客户端配置、流事件聚合与错误映射
     │   └── <辅助模块>.py              #   [域内辅助实现] task_queue/store/watcher/file_filter 等实现细节
-    ├── agent/                         # 12 个业务域：agent、embedding、event_detection、
-    ├── context_engine/                #   git_operations、knowledge_sync、management_api、
-    ├── embedding/                     #   mcp_client、mcp_service、memory_qdrant、
-    ├── event_detection/               #   qdrant_storage、workflow
-    │   └── hooks/                     #   [Git hook 脚本模板] post-commit/merge/checkout/rewrite（无扩展名）
+    ├── agent/                         # 11 个服务子域：agent、embedding、event_detection、
+    ├── embedding/                     #   git_operations、knowledge_sync、management_api、
+    ├── event_detection/               #   mcp_client、mcp_service、memory_qdrant、
+    │   └── hooks/                     #   qdrant_storage、workflow；[Git hook 脚本模板] post-commit/merge/checkout/rewrite（无扩展名）
     ├── git_operations/
     ├── knowledge_sync/
     ├── management_api/

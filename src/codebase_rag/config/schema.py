@@ -398,30 +398,6 @@ class WorkflowConfig(BaseModel):
 
 
 # =============================================================================
-# 11-Context Engine service config
-# =============================================================================
-
-
-class McpServerBinding(BaseModel):
-    """Agent 接入单个 MCP 服务的绑定配置。"""
-    # 工具白名单：仅引入指定工具；为空列表或不配置则引入该服务的所有工具
-    include_tools: List[str] = Field(default_factory=list)
-
-
-class ContextEngineConfig(BaseModel):
-    provider: Optional[str] = None      # LLM provider; None → agent default_provider
-    model: Optional[str] = None         # LLM model; None → agent default_model
-    providers: List[AgentProviderEntry] = Field(default_factory=list)
-    max_rate_limit_retries: int = -1    # per-key 429 retry cap; -1 = unlimited
-    # 需要接入的 MCP 服务（key 对应 mcp_client.servers 的 key，value 为绑定配置）
-    mcp_servers: Dict[str, McpServerBinding] = Field(
-        default_factory=lambda: {"codebase_rag": McpServerBinding(include_tools=["codebase_search"])}
-    )
-    rg_timeout: int = 10                # single ripgrep subprocess timeout (seconds)
-    max_file_read_lines: int = 500      # safety cap for read_file (truncate beyond this)
-
-
-# =============================================================================
 # MCP Client service config
 # =============================================================================
 
@@ -528,7 +504,6 @@ class AppConfig(BaseModel):
     git_operations: GitOperationsConfig = Field(default_factory=GitOperationsConfig)
     workflow: WorkflowConfig = Field(default_factory=WorkflowConfig)
     mcp: MCPConfig = Field(default_factory=MCPConfig)
-    context_engine: ContextEngineConfig = Field(default_factory=ContextEngineConfig)
     mcp_client: McpClientConfig = Field(default_factory=McpClientConfig)
 
     @model_validator(mode="after")

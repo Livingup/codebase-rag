@@ -7,14 +7,13 @@ from unittest.mock import AsyncMock
 
 from mcp.types import CallToolRequest, CallToolRequestParams, CallToolResult
 
-from codebase_rag.services.context_engine.service import ContextEngineService
 from codebase_rag.services.management_api.models import ProjectRecord, ProjectRegistrationStatus
 from codebase_rag.services.mcp_service.models import (
     AddFileFailure, AddFileSuccess, AddKnowledgeResult, FileKnowledgeResult, McpServiceError, SearchResultPoint,
  )
 from codebase_rag.services.mcp_service.server import (
-    create_mcp_server, handle_add_file_knowledge, handle_call_tool, handle_codebase_search,
-    handle_context_analysis, handle_get_file_knowledge, handle_list_projects, handle_project_status,
+    TOOL_DEFINITIONS, create_mcp_server, handle_add_file_knowledge, handle_call_tool,
+    handle_codebase_search, handle_get_file_knowledge, handle_list_projects, handle_project_status,
  )
 
 
@@ -148,11 +147,16 @@ class McpToolResponsesTest(unittest.IsolatedAsyncioTestCase):
         result = await handle_codebase_search({'queries':[{'query':'task','git_repo_paths':['G:/repo']}]},SimpleNamespace(search=AsyncMock(return_value=[])))
         self.assertEqual(result[0].text,'本次检索未返回结果。\n查询："task"\n这不表示源码中不存在相关实现。')
 
-    async def test_context_handler_preserves_report_verbatim(self):
-        report = '# Report\nInspected findings 12; source.py:42\nLimitation: partial coverage'
-        engine = SimpleNamespace(context_analysis=AsyncMock(return_value=report))
-        result = await handle_context_analysis({'git_repo_paths':['G:/demo'],'task_description':'task'},engine)
-        self.assertEqual(result[0].text,report)
+    async def test_context_analysis_tool_is_not_exposed(self):
+        tool_names = [t.name for t in TOOL_DEFINITIONS]
+        self.assertNotIn('codebase_context_analysis', tool_names)
+        with self.assertRaises(ValueError):
+            await handle_call_tool(
+                'codebase_context_analysis',
+                {'git_repo_paths': ['G:/demo'], 'task_description': 'task'},
+                SimpleNamespace(),
+                SimpleNamespace(),
+            )
 
     async def test_search_appends_image_content_for_image_points_and_manage_ignore(self):
         async def search(project_path, query, top_k):
@@ -232,29 +236,3 @@ class McpToolResponsesTest(unittest.IsolatedAsyncioTestCase):
         text = res[0].text
         self.assertIn('fast result', text)
         self.assertIn('⚠ 查询失败: Search timed out after 0.05s', text)
-
-
-class ContextResultTextTest(unittest.IsolatedAsyncioTestCase):
-    def engine(self, run):
-        engine = object.__new__(ContextEngineService)
-        engine._ensure_initialized = AsyncMock()
-        engine._ripgrep_available = True
-        engine._agent_names = ['test-agent']
-        engine._agent = SimpleNamespace(run_agent=run)
-        engine._config_manager = SimpleNamespace(config=SimpleNamespace(context_engine=SimpleNamespace()))
-        return engine
-
-    async def test_failed_and_incomplete_reports_do_not_claim_analyzed_count(self):
-        failed = self.engine(AsyncMock(side_effect=RuntimeError('model failed')))
-        self.assertEqual(await failed.context_analysis(['G:/demo'],'task'),'⚠️ 分析过程异常：model failed')
-        incomplete = self.engine(AsyncMock())
-        self.assertEqual(await incomplete.context_analysis(['G:/demo'],'task'),'⚠️ 分析未完成：未生成最终报告，不能据此确认任务结论。')
-
-    async def test_success_report_and_missing_rg_are_preserved(self):
-        report = '# Findings\n3 actual facts; file.py:8'
-        async def run(**kwargs):
-            await kwargs['tool_handlers']['submit_report'](report)
-        engine = self.engine(run)
-        self.assertEqual(await engine.context_analysis(['G:/demo'],'task'),report)
-        engine._ripgrep_available = False
-        self.assertEqual(await engine.context_analysis(['G:/demo'],'task'),'错误：ripgrep (rg) 未安装，无法执行代码搜索。请安装 ripgrep 后重试。')

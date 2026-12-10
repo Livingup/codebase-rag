@@ -1,11 +1,11 @@
 # Codebase RAG
 
-**Codebase RAG** 是面向编程 Agent 的 **Git 感知多模态代码语义知识库与 MCP 服务**（Python 3.11 + FastAPI + asyncio + Qdrant + Gemini Multimodal Embedding）。不同于传统按字面字符或 AST 机械切分的代码索引，本服务推行 **“谁修改、谁更新”的语义快照机制**——由编码 Agent 或后台 Git 事件工作流将源码文件与 UI 设计图沉淀为高信噪比的自包含业务语义快照，并通过两阶段语义检索与 `ripgrep` 深度上下文分析为多 Agent 研发提供精准导航。
+**Codebase RAG** 是面向编程 Agent 的 **Git 感知多模态代码语义知识库与 MCP 服务**（Python 3.11 + FastAPI + asyncio + Qdrant + Gemini Multimodal Embedding）。不同于传统按字面字符或 AST 机械切分的代码索引，本服务推行 **“谁修改、谁更新”的语义快照机制**——将源码文件与 UI 设计图沉淀为高信噪比的自包含业务语义快照，专职对外提供高召回率的向量知识库语义检索与版本知识读写，代码实读、上下文分析与总结交由上层应用 Agent 自主完成。
 
 > **Spread AI 开源生态一览**
 > - **AgentRuntime**：多 Agent 协作运行时后端 — `https://gitee.com/mindloop/agentruntime`
 > - **Agent-Frontend**：三端同构工作台（Electron / Web / Mobile-Web）— `https://gitee.com/mindloop/agent-frontend`
-> - **Codebase RAG（本仓库）**：Git 感知多模态代码语义知识库 MCP 服务（13 个业务域、76 个 Python 模块）
+> - **Codebase RAG（本仓库）**：Git 感知多模态代码语义知识库 MCP 服务（12 个业务域、72 个 Python 模块）
 > - **LACP**：跨设备 / 跨应用 Agent 协作注册中心协议服务 — `https://gitee.com/mindloop/lacp`
 
 ---
@@ -24,13 +24,13 @@
 4. **Outbox 可靠持久化 + 分支内存实例 Staging 原子切换**
    - 知识提交经 `knowledge_sync` 双级互斥锁与本地 JSON Outbox 持久化，配合失败退避重试与死信队列保障最终一致；
    - 持久化存储采用 Qdrant Server，热检索层按分支维护内存向量实例（`memory_qdrant`）：切分支或全量构建先在 `staging` 实例后台装载，就绪后原子晋升为 `active`，并具备 LRU 容量淘汰、空闲超时释放与 `single-flight` 懒重建。
-5. **两阶段语义检索、深度上下文分析与零停机热重载**
-   - **Streamable HTTP MCP 服务**（默认 `127.0.0.1:19090/mcp`）：提供稠密召回 + LLM 重排两阶段检索（`codebase_search`）、版本知识精确读取/提交（`get_file_knowledge` / `add_file_knowledge`）、仓库状态与忽略规则管理（`list_projects` / `project_status` / `register_project` / `manage_project_ignore`）及结合 `ripgrep` 的多轮深度代码分析（`codebase_context_analysis`）。
+5. **两阶段向量语义检索、版本知识读写与零停机热重载**
+   - **MCP 服务**（默认 `127.0.0.1:19090`，同端口同时支持 Streamable HTTP `/mcp` 与 SSE `/sse`）：仅暴露纯粹的向量知识库检索与仓库治理能力——稠密召回 + LLM/Jev 重排两阶段语义检索（`codebase_search`）、版本知识精确读取/提交（`get_file_knowledge` / `add_file_knowledge`）以及仓库登记状态与忽略规则管理（`list_projects` / `project_status` / `register_project` / `manage_project_ignore`），不内置代码分析 Agent，分析总结职责完全解耦归属上层应用 Agent。
    - **REST 管理后台与增量 Reconciler 热重载**（默认 `127.0.0.1:18080`）：调用 `POST /api/v1/config/reload` 即可无损热刷新 LLM/Embedding Provider、KeyPool（完整保留现有密钥健康度与冷却计数）、并发信号量与外部连接；命中端口/数据目录等进程不可变参数时安全返回 `requires_restart: true`。
 
 ---
 
-## 二、13 业务域分层结构
+## 二、12 业务域分层结构
 
 ```text
 src/codebase_rag/
@@ -43,8 +43,7 @@ src/codebase_rag/
     ├── knowledge_sync/     # 知识提交受理、两级互斥锁、原子 JSON Outbox 与幂等快路径
     ├── qdrant_storage/     # Qdrant 连接自愈、确定性 uuid5 点写入、完整知识集校验读取与迁移
     ├── memory_qdrant/      # 分支级内存检索实例、staging 原子转正、LRU + 空闲清扫与单飞懒重建
-    ├── mcp_service/        # 面向编码 Agent 的 MCP 工具集与两阶段召回重排引擎
-    ├── context_engine/     # 基于本地 ripgrep + 多轮读码推理的深度上下文分析编排
+    ├── mcp_service/        # 面向编码 Agent 的向量语义检索与知识读写 MCP 工具集及两阶段重排引擎
     ├── management_api/     # 项目注册/注销/移动自愈、健康诊断 REST 接口与本地单页 Admin UI
     ├── agent/              # 多协议 LLM 客户端（Gemini/OpenAI/Anthropic/GLM/DeepSeek）与双层重试执行循环
     ├── embedding/          # Gemini Embedding-2 文本与图文多模态向量化及批处理门禁
@@ -56,9 +55,9 @@ src/codebase_rag/
 ## 三、快速开始
 
 ### 1. 前置依赖
-- Python `>= 3.11`、Git、`ripgrep`（`rg` 命令在 `PATH` 中，供 `codebase_context_analysis` 使用）
+- Python `>= 3.11`、Git
 - 可用的 **Qdrant** 实例（本机或远端，兼容 `qdrant-client >=1.12.0,<1.19.0`，向量维度 `3072`）
-- Gemini API Key（用于 `gemini-embedding-2` 稠密/多模态嵌入）及任一支持工具调用的对话 LLM API Key
+- Gemini API Key（用于 `gemini-embedding-2` 稠密/多模态嵌入）及任一支持工具调用的对话 LLM API Key（用于提交自动知识生成与检索重排）
 
 ### 2. 安装依赖与准备配置
 

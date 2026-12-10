@@ -90,7 +90,7 @@ class WorkflowTaskStatusTest(unittest.IsolatedAsyncioTestCase):
         names = [
             'EmbeddingService','GitOperationsService','QdrantStorageService','MemoryQdrantService',
             'McpClientService','TokenCounter','AgentService','EventDetectionService','KnowledgeSyncStore',
-            'KnowledgeSyncService','WorkflowOrchestratorService','ManagementApiService','McpService','ContextEngineService',
+            'KnowledgeSyncService','WorkflowOrchestratorService','ManagementApiService','McpService',
         ]
         with ExitStack() as stack:
             mocks = {name:stack.enter_context(patch.object(main,name)) for name in names}

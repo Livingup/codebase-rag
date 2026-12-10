@@ -39,7 +39,6 @@ from codebase_rag.services.git_operations.service import GitOperationsService
 from codebase_rag.services.management_api.admin_ui import create_admin_router
 from codebase_rag.services.management_api.routes import create_router as create_api_router
 from codebase_rag.services.management_api.service import ManagementApiService
-from codebase_rag.services.context_engine.service import ContextEngineService
 from codebase_rag.services.mcp_client.service import McpClientService
 from codebase_rag.services.knowledge_sync.service import KnowledgeSyncService
 from codebase_rag.services.knowledge_sync.store import KnowledgeSyncStore
@@ -119,11 +118,6 @@ class ServiceContainer:
             git_ops=self.git_ops,
             qdrant_storage=self.qdrant_storage,
             knowledge_sync=self.knowledge_sync,
-        )
-        self.context_engine = ContextEngineService(
-            config_manager=cm,
-            agent=self.agent,
-            mcp_client=self.mcp_client,
         )
 
     async def initialize(self) -> None:
@@ -236,7 +230,6 @@ def create_mcp_app(server_name: str, container: ServiceContainer):
 
     mcp_server = create_mcp_server(
         server_name, container.mcp_service, container.management_api,
-        context_engine=container.context_engine,
     )
 
     # --- SSE transport (legacy) ---

@@ -1,7 +1,7 @@
 """Smoke test for all agent provider/model configurations.
 
 For each agent's ``providers`` fallback queue — context_compression,
-context_engine, knowledge_producer, reranker —
+knowledge_producer, reranker —
 iterate every unique ``(provider, model)`` pair and issue a minimal LLM
 call to verify the provider is reachable and the model responds.
 
@@ -20,7 +20,7 @@ Running
 
     # Run only a specific provider or agent via substring filter
     pytest tests/integration/test_agent_providers_smoke.py -v -k deepseek
-    pytest tests/integration/test_agent_providers_smoke.py -v -k context_engine
+    pytest tests/integration/test_agent_providers_smoke.py -v -k reranker
 
 Skip semantics
 --------------
@@ -85,7 +85,6 @@ def _collect_unique_provider_models(
 
     sources = (
         ("context_compression", cfg.agent.context_compression.providers),
-        ("context_engine", cfg.context_engine.providers),
         ("knowledge_producer", cfg.workflow.knowledge_producer.providers),
         ("reranker", cfg.mcp.reranker.providers),
     )

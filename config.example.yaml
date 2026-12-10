@@ -643,28 +643,9 @@ workflow:
     batch_size: 10                        # 每轮最多处理文件数
     max_file_retries: 50                  # 单文件最大重试次数，超过后归档死信队列
 
-# --- 11-Context Engine 服务 ---
-context_engine:
-  providers:                            # 服务商队列：按 priority 升序排列，值越小优先级越高
-    - provider: "local_deepseek"
-      model: "deepseek-v4.1-flash"
-      priority: 10
-  max_rate_limit_retries: 20           # 单 key 429 重试上限；-1 = 无限（受 timeout 约束）
-  mcp_servers:                         # 需要接入的 MCP 服务（key 对应 mcp_client.servers）
-    codebase_rag:
-      include_tools:                   # 工具白名单（不配置或为空 → 引入该服务所有工具）
-        - "codebase_search"
-  rg_timeout: 10                       # 单次 ripgrep 子进程超时（秒）
-  max_file_read_lines: 500             # 单次 read_file 最大行数（超过则截断）
-
 # --- MCP Client 服务 ---
 mcp_client:
-  servers:
-    codebase_rag:                               # 本系统的 MCP Server（codebase_search 等）
-      transport: "streamable_http"              # 传输协议：streamable_http / sse / stdio
-      url: "http://127.0.0.1:19090/mcp"         # MCP 端点 URL（与 mcp.servers 配置一致）
-      headers: {}                               # 自定义请求头（认证等）
-      timeout: 300                              # 请求超时（秒），codebase_search 含 LLM 重排序
+  servers: {}
     # --- HTTP MCP Server 示例 ---
     # remote_tools:
     #   transport: "streamable_http"

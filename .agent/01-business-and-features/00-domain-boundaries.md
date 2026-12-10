@@ -1,6 +1,6 @@
 # 业务域职责边界与全局业务铁律
 
-定位：CodebaseRAG 是面向编程 Agent 的 Git 感知代码知识库，从已登记 Git 仓库生产文件版本级业务知识，供语义检索与深度上下文分析使用。
+定位：CodebaseRAG 是面向编程 Agent 的 Git 感知多模态代码语义知识库，从已登记 Git 仓库生产并维护文件版本级业务语义知识，专职对外提供向量语义检索与版本知识读写服务（源码阅读、上下文分析与总结交由上层应用 Agent 自主完成）。
 
 ## 1. 全局业务铁律（跨域生效）
 
@@ -22,8 +22,7 @@
 | knowledge_sync | 支撑 | 文件版本知识提交受理、JSON 任务外发箱、两级互斥锁、重试入口 | `src/codebase_rag/services/knowledge_sync/` | `domain-knowledge-sync.md` |
 | qdrant_storage | 支撑 | Qdrant Server 连接与 collection 管理、批量写入确认、完整知识集读取、project_id 迁移 | `src/codebase_rag/services/qdrant_storage/` | `domain-qdrant-storage.md` |
 | memory_qdrant | 支撑 | 内存检索实例生命周期、LRU 缓存、单飞懒重建、稠密向量检索 | `src/codebase_rag/services/memory_qdrant/` | `domain-memory-qdrant.md` |
-| mcp_service | 支撑 | 面向外部编程客户端的 MCP 工具（多模态检索/知识读写/忽略规则管理/登记查询/上下文分析委托） | `src/codebase_rag/services/mcp_service/` | `domain-mcp-service.md` |
-| context_engine | 支撑 | 深度上下文分析 agent 执行（多轮搜索+读码+报告） | `src/codebase_rag/services/context_engine/` | `domain-context-engine.md` |
+| mcp_service | 支撑 | 面向外部编程客户端的 MCP 工具（多模态语义检索/知识读写/忽略规则管理/登记查询；绝不负责代替上层应用 Agent 做代码阅读分析与报告总结） | `src/codebase_rag/services/mcp_service/` | `domain-mcp-service.md` |
 | management_api | 支撑 | 项目登记/注销/恢复/移动自愈、管理检索、运维状态、配置重载、Admin UI | `src/codebase_rag/services/management_api/` | `domain-management-api.md` |
 | agent | 通用 | 多服务商 LLM 接入、Key 调度、并发容量、Agent 执行运行时（含多模态消息） | `src/codebase_rag/services/agent/` | `domain-agent.md` |
 | embedding | 通用 | Gemini Embedding-2 稠密多模态向量生成（文本 / 文本+图片）、8192 token 计数与批处理门禁 | `src/codebase_rag/services/embedding/` | `domain-embedding.md` |
@@ -35,8 +34,7 @@
 - event_detection → workflow：事件发布（`subscribe` 回调接线，GitEvent 单向流动）。
 - workflow → git_operations / agent / embedding / knowledge_sync / qdrant_storage / memory_qdrant：同步编排知识生产与内存视图更新。
 - memory_qdrant → workflow：懒重建回调（`set_rebuild_handler`，搜索无活跃实例时反向触发）。
-- mcp_service → memory_qdrant / embedding / git_operations / knowledge_sync：检索、忽略规则管理与知识提交；→ management_api：移动自愈回调（`set_move_heal_handler`）与登记状态查询；→ context_engine：上下文分析委托。
-- context_engine → agent / mcp_client：分析 agent 执行与外部工具接入。
+- mcp_service → memory_qdrant / embedding / git_operations / knowledge_sync：检索、忽略规则管理与知识提交；→ management_api：移动自愈回调（`set_move_heal_handler`）与登记状态查询。
 - knowledge_sync → qdrant_storage / memory_qdrant：持久化发布与内存视图刷新；→ workflow：重试可用性探测回调（`set_retry_availability_provider`）。
 - management_api → event_detection / workflow / memory_qdrant / qdrant_storage / embedding / agent / knowledge_sync：登记监控注册、任务触发与状态聚合。
 - agent / embedding / mcp_service → common（KeyPool）：多 Key 轮换熔断统一原语。
@@ -45,6 +43,5 @@
 ## 4. 主业务链路
 
 - 知识生产：event_detection（事件）→ workflow（编排）→ git_operations（变更与版本 + .git/codebase-rag/ignore 过滤 + 模态识别）→ agent（业务描述生成，图片走视觉看图）→ embedding（`gemini-embedding-2` 文本或「描述+图片」多模态向量化）→ knowledge_sync（受理与外发箱）→ qdrant_storage（持久化确认）→ memory_qdrant（staging 加载与提升）。
-- 知识检索：mcp_service（两阶段检索）→ memory_qdrant（稠密向量召回）→ mcp_service（LLM/Jev 重排 + 图片知识点附加 `ImageContent`）→ 客户端。
+- 知识检索：mcp_service（两阶段检索）→ memory_qdrant（稠密向量召回）→ mcp_service（LLM/Jev 重排 + 图片知识点附加 `ImageContent`）→ 客户端（由上层应用 Agent 自主决定后续源码阅读与分析总结）。
 - 客户端知识提交：mcp_service（add_file_knowledge）→ knowledge_sync（受理）→ qdrant_storage（持久化）→ memory_qdrant（视图刷新）。
-- 深度上下文分析：mcp_service（codebase_context_analysis）→ context_engine（分析编排）→ agent（推理）+ mcp_client（外部工具）+ ripgrep 本地搜索。

@@ -32,7 +32,6 @@ from codebase_rag.services.mcp_service.models import (
     ProjectNotRegisteredError,
     SearchResultPoint,
 )
-from codebase_rag.services.context_engine.service import ContextEngineService
 from codebase_rag.services.mcp_service.service import McpService
 
 logger = get_logger(__name__)
@@ -106,30 +105,6 @@ TOOL_DEFINITIONS: list[Tool] = [
         inputSchema={
             "type": "object",
             "properties": {},
-        },
-    ),
-    Tool(
-        name="codebase_context_analysis",
-        description=(
-            "对目标代码库进行深度上下文分析。根据编程任务描述，"
-            "自主执行多轮「搜索→阅读→分析」循环，"
-            "输出包含精确源码引用的结构化分析报告。"
-            "支持同时分析多个 Git 仓库。典型耗时 30s-10min。"
-        ),
-        inputSchema={
-            "type": "object",
-            "properties": {
-                "git_repo_paths": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Git 仓库根目录的绝对路径列表。每个路径应为仓库根目录本身（即 .git/ 所在的父目录），例如 'G:/project/MyRepo'，而非 'G:/project/MyRepo/.git'。支持同时分析多个仓库。",
-                },
-                "task_description": {
-                    "type": "string",
-                    "description": "编程任务描述或问题（自然语言）",
-                },
-            },
-            "required": ["git_repo_paths", "task_description"],
         },
     ),
     Tool(
@@ -294,7 +269,6 @@ async def handle_call_tool(
     arguments: dict,
     mcp_service: McpService,
     management_api: ManagementApiService,
-    context_engine: Optional[ContextEngineService] = None,
 ) -> ToolHandlerResult:
     """Dispatch tools, preserving explicit submission failure results."""
     if name == "codebase_search":
@@ -305,8 +279,6 @@ async def handle_call_tool(
         return await handle_list_projects(management_api)
     elif name == "register_project":
         return await handle_register_project(arguments, management_api)
-    elif name == "codebase_context_analysis":
-        return await handle_context_analysis(arguments, context_engine)
     elif name == "get_file_knowledge":
         return await handle_get_file_knowledge(arguments, mcp_service)
     elif name == "add_file_knowledge":
@@ -459,29 +431,6 @@ async def handle_project_status(
     else:
         lines.append("忽略规则：无自定义规则")
     return [TextContent(type="text", text="\n".join(lines))]
-
-
-async def handle_context_analysis(
-    args: dict, context_engine: Optional[ContextEngineService],
-) -> list[TextContent]:
-    """Handle codebase_context_analysis tool call."""
-    if context_engine is None:
-        raise ValueError("Context Engine service is not configured.")
-
-    git_repo_paths = args.get("git_repo_paths")
-    task_description = args.get("task_description", "")
-
-    if not git_repo_paths or not isinstance(git_repo_paths, list):
-        raise ValueError(
-            "Missing required parameter: 'git_repo_paths' (non-empty array)."
-        )
-    if not task_description:
-        raise ValueError(
-            "Missing required parameter: 'task_description'."
-        )
-
-    report = await context_engine.context_analysis(git_repo_paths, task_description)
-    return [TextContent(type="text", text=report)]
 
 
 async def handle_list_projects(
@@ -697,7 +646,6 @@ def create_mcp_server(
     server_name: str,
     mcp_service: McpService,
     management_api: ManagementApiService,
-    context_engine: Optional[ContextEngineService] = None,
 ) -> Server:
     """Create and configure an MCP Server with all tools and resources.
 
@@ -705,7 +653,6 @@ def create_mcp_server(
         server_name: MCP Server name (protocol metadata).
         mcp_service: McpService instance (two-stage search).
         management_api: ManagementApiService instance (project listing/status).
-        context_engine: Optional ContextEngineService instance (lazy-loaded).
 
     Returns:
         Configured mcp.server.Server ready to be mounted on an ASGI app.
@@ -719,7 +666,7 @@ def create_mcp_server(
     @server.call_tool()
     async def call_tool(name: str, arguments: dict) -> ToolHandlerResult:
         return await handle_call_tool(
-            name, arguments, mcp_service, management_api, context_engine,
+            name, arguments, mcp_service, management_api,
         )
 
     return server

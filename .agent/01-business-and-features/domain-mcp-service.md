@@ -3,7 +3,7 @@
 ## 一、业务域职责边界与域内铁律
 
 - 负责：将登记、忽略规则管理、知识读写和多模态检索结果适配为外部编程客户端可理解、可据以行动的 MCP 工具返回；两阶段检索编排；git_repo_path 契约校验；仓库移动自愈信号上报。
-- 不负责：项目登记存储（→ management_api）；知识持久化与同步任务（→ knowledge_sync / qdrant_storage）；Git 工作流队列（→ workflow）；Git 对象读取和版本计算（→ git_operations）；内存索引生命周期（→ memory_qdrant）。
+- 不负责：项目登记存储（→ management_api）；知识持久化与同步任务（→ knowledge_sync / qdrant_storage）；Git 工作流队列（→ workflow）；Git 对象读取和版本计算（→ git_operations）；内存索引生命周期（→ memory_qdrant）；代码阅读、多轮上下文分析与总结（由上层应用 Agent 自行完成，MCP 服务仅返回向量知识库检索与读写结果）。
 - 域内铁律（MCP 语义准确性七约束）：
   1. MCP 返回必须准确表达操作能够证明的结果；不得以无活跃内存实例证明未索引，或以活跃实例证明可检索。
   2. MCP 返回必须保留客户端能据以纠正的参数、路径、文件版本及内容超限信息；不得将真实读取失败表述为没有知识。
@@ -94,16 +94,15 @@
   - MCP 工具北向适配（services/mcp_service/server.py）：`src/codebase_rag/services/mcp_service/server.py`（add_file_knowledge 工具定义与 handler）
   - 域服务门面（services/mcp_service/service.py）：`src/codebase_rag/services/mcp_service/service.py`（知识提交段）
 
-### [FEAT-MCPS-06] 登记与忽略规则类北向工具（project_status / list_projects / register_project / manage_project_ignore / codebase_context_analysis）
-- **业务目标**：向客户端暴露登记状态查询、项目登记、仓库忽略规则管理与上下文分析入口。
+### [FEAT-MCPS-06] 登记与忽略规则类北向工具（project_status / list_projects / register_project / manage_project_ignore）
+- **业务目标**：向客户端暴露登记状态查询、项目登记与仓库忽略规则管理入口。
 - **当前生效的业务需求约束（Current Truth Rules）**：
   1. [project_status]：必填 `git_repo_path`；语义为"报告索引状态与忽略规则，不保证可检索"；状态取值为「初始化索引中」「已就绪」或「未登记」；同时返回该仓库 `.git/codebase-rag/ignore` 的当前规则内容；只读，不探测、不触发索引。
   2. [list_projects]：无参，列出 `display_name` + 路径；空 → "未注册任何 Git 仓库。"
   3. [register_project]：必填 `git_repo_path` 和 `exclude_patterns`（字符串列表，.gitignore 语法），可选 `display_name`；工具描述内嵌强制调用边界（仅用户明确要求注册时才可调用，禁止私自/默认调用）；若传入自定义 `exclude_patterns`，写入仓库 `.git/codebase-rag/ignore`；成功返回"项目已登记，初始化已安排……排除规则：……登记完成不代表检索已就绪"；`ManagementApiError` 转 `ValueError` 抛出。
   4. [manage_project_ignore]：必填 `git_repo_path`、`action`（`get` | `add` | `remove` | `set`），可选 `patterns`（字符串列表）或 `content`（完整规则文本）；读写 `.git/codebase-rag/ignore`（完全遵循 `.gitignore` 语法规则，仅控制 codebase-rag 知识点跟踪过滤）。
-  5. [codebase_context_analysis]：委托 `context_engine`（FEAT-CE-01）执行，输入任务描述与目标仓库。
-  6. [MCP Server 形态]：同端口双传输并存——SSE（`GET /sse` + `POST /messages`，legacy）与 Streamable HTTP（`POST|GET|DELETE /mcp`，stateless）。
-- **级联依赖功能单元（Cascade Links）**：FEAT-MGMT-04（登记状态查询）、FEAT-MGMT-01（注册主链）、FEAT-GIT-02（`.git/codebase-rag/ignore` 读写）、FEAT-CE-01（分析委托）。
+  5. [MCP Server 形态]：同端口双传输并存——SSE（`GET /sse` + `POST /messages`，legacy）与 Streamable HTTP（`POST|GET|DELETE /mcp`，stateless）。
+- **级联依赖功能单元（Cascade Links）**：FEAT-MGMT-04（登记状态查询）、FEAT-MGMT-01（注册主链）、FEAT-GIT-02（`.git/codebase-rag/ignore` 读写）。
 - **关联外部索引指针**：
   - 前端目前 UI 现状：无
   - 技术架构抉择：无

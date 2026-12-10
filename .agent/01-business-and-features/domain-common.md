@@ -56,7 +56,7 @@
   3. [热重载协议]：reload 持锁 → 从磁盘重载新配置 → 先 detect_immutable_changes → 按 dict 注册顺序逐个执行 reconciler(old,new)，任一失败抛异常中断（**不 swap 配置**）→ 全部成功才替换内存 AppConfig，并记录 last_reconciled_services / last_restart_reasons。
   4. [不可变参数清单]（仅检测并返回 requires_restart，不阻止配置生效）：management_api.server.host / port、mcp.servers 各 server 的 (host,port) 集合、system.data_dir、system.log.level。
   5. [注册顺序]：reconciler 注册顺序即服务构造/初始化顺序（mcp_client 在 __init__ 注册，embedding/agent 在 initialize() 注册等）。
-  6. [配置段结构]：AppConfig 顶层 12 段——system、qdrant_storage、memory_qdrant、agent、embedding、event_detection、management_api、git_operations、workflow、mcp、context_engine、mcp_client。
+  6. [配置段结构]：AppConfig 顶层 11 段——system、qdrant_storage、memory_qdrant、agent、embedding、event_detection、management_api、git_operations、workflow、mcp、mcp_client。
 - **级联依赖功能单元（Cascade Links）**：全部服务的 reconcile（FEAT-AG-01、FEAT-EMB-01、FEAT-MCPC-02、FEAT-QS-01 等）。
 - **关联外部索引指针**：
   - 前端目前 UI 现状：无
@@ -68,7 +68,7 @@
 ### [FEAT-COMMON-05] 服务组装根（__main__）
 - **业务目标**：单进程启动全部服务并运行双 HTTP Server。
 - **当前生效的业务需求约束（Current Truth Rules）**：
-  1. [构造分层]：Layer 0（无内部依赖）embedding、git_ops、qdrant_storage、memory_qdrant、mcp_client、token_counter、agent → Layer 1（单依赖）event_detection、knowledge_sync_store、knowledge_sync → Layer 2（多依赖）workflow → Layer 3（顶层入口）management_api、mcp_service、context_engine。
+  1. [构造分层]：Layer 0（无内部依赖）embedding、git_ops、qdrant_storage、memory_qdrant、mcp_client、token_counter、agent → Layer 1（单依赖）event_detection、knowledge_sync_store、knowledge_sync → Layer 2（多依赖）workflow → Layer 3（顶层入口）management_api、mcp_service。
   2. [回调接线四处]：event_detection.subscribe(workflow.on_git_event)；memory_qdrant.set_rebuild_handler(workflow.rebuild_memory_instance)；mcp_service.set_move_heal_handler(management_api.heal_moved_project)；knowledge_sync.set_retry_availability_provider(workflow.is_compensation_running)。
   3. [初始化顺序]：Layer 0→1→2→3 逐层 initialize；shutdown 按逆序。
   4. [双 Server]：Management API（FastAPI，/api/v1 + Admin 路由）与 MCP Server（每 config.mcp.servers 条目一个 uvicorn 实例，SSE + Streamable HTTP 双传输同端口）经 asyncio.gather 并发运行。

@@ -4,7 +4,7 @@
 
 ## 0. 项目架构约束记忆路由表（L0）
 
-项目工程约束记忆位于 `.agent/` 目录：13 份业务域文档（`.agent/01-business-and-features/`）、1 份分层规范（`.agent/02-code-structure/architecture-rules.md`，全项目分层词汇唯一来源）、8 篇非平凡技术机制文档（`.agent/04-tech-decisions/`）。本项目为纯后端服务，无独立 UI 现状文档（说明见 architecture-rules.md 第 5 节）。查找业务规则、放码位置或源码清单时，从下表按关键词定位功能单元（共 55 个），跳转至对应域文档。
+项目工程约束记忆位于 `.agent/` 目录：12 份业务域文档（`.agent/01-business-and-features/`）、1 份分层规范（`.agent/02-code-structure/architecture-rules.md`，全项目分层词汇唯一来源）、8 篇非平凡技术机制文档（`.agent/04-tech-decisions/`）。本项目为纯后端服务，无独立 UI 现状文档（说明见 architecture-rules.md 第 5 节）。查找业务规则、放码位置或源码清单时，从下表按关键词定位功能单元（共 53 个），跳转至对应域文档。
 
 | 功能单元 ID | 功能名称 | 业务关键词 | 所属业务域文档与锚点 | 关联技术架构抉择 |
 | --- | --- | --- | --- | --- |
@@ -47,8 +47,6 @@
 | `FEAT-MCPS-04` | 已提交知识查询 | get_file_knowledge, 知识查询, 严格模式, HEAD 版本 | `.agent/01-business-and-features/domain-mcp-service.md#FEAT-MCPS-04` | 无 |
 | `FEAT-MCPS-05` | 知识提交 | add_file_knowledge, 受理, blob_hash, 覆盖替换, accepted, 8192, 图片模态, 258 tokens | `.agent/01-business-and-features/domain-mcp-service.md#FEAT-MCPS-05` | `.agent/04-tech-decisions/tech-knowledge-outbox.md` |
 | `FEAT-MCPS-06` | 登记与忽略规则类北向工具 | project_status, list_projects, register_project, manage_project_ignore, 登记状态, 初始化中, 排除规则 | `.agent/01-business-and-features/domain-mcp-service.md#FEAT-MCPS-06` | 无 |
-| `FEAT-CE-01` | 深度上下文分析编排 | 上下文分析, 实现现状报告, submit_report, ripgrep, 多候选 | `.agent/01-business-and-features/domain-context-engine.md#FEAT-CE-01` | 无 |
-| `FEAT-CE-02` | 本地工具集与 rg 执行 | search_code, read_file, list_directory, rg, 行号 | `.agent/01-business-and-features/domain-context-engine.md#FEAT-CE-02` | 无 |
 | `FEAT-MGMT-01` | 仓库副本注册主链与身份派生 | 注册, project_id, uuid5, 身份迁移, 注册表, 批量注册, repo_key, 多副本 | `.agent/01-business-and-features/domain-management-api.md#FEAT-MGMT-01` | `.agent/04-tech-decisions/tech-repo-copy-identity.md` |
 | `FEAT-MGMT-02` | 仓库移动自愈 | 移动自愈, heal, 双克隆, 身份重派生, single-flight | `.agent/01-business-and-features/domain-management-api.md#FEAT-MGMT-02` | `.agent/04-tech-decisions/tech-moved-repo-heal.md` |
 | `FEAT-MGMT-03` | 仓库副本注销与重启恢复 | 注销, unregister_repo, unregister_project, 单副本, 整分区, 重启恢复, 裁剪, 保留持久数据 | `.agent/01-business-and-features/domain-management-api.md#FEAT-MGMT-03` | `.agent/04-tech-decisions/tech-repo-copy-identity.md` |
@@ -64,7 +62,7 @@
 | `FEAT-MCPC-01` | 三种 Transport 连接 | stdio, sse, streamable_http, 工具发现, 外部 MCP | `.agent/01-business-and-features/domain-mcp-client.md#FEAT-MCPC-01` | 无 |
 | `FEAT-MCPC-02` | 懒初始化与差量重建 | 懒初始化, 部分成功, 差量重建, 工具缓存 | `.agent/01-business-and-features/domain-mcp-client.md#FEAT-MCPC-02` | `.agent/04-tech-decisions/tech-config-reconcile.md` |
 
-配套全局文档：业务域边界与全局铁律见 `.agent/01-business-and-features/00-domain-boundaries.md`；代码分层与放码位置见 `.agent/02-code-structure/architecture-rules.md`。业务域文档共 13 份，非平凡技术机制文档共 8 篇。
+配套全局文档：业务域边界与全局铁律见 `.agent/01-business-and-features/00-domain-boundaries.md`；代码分层与放码位置见 `.agent/02-code-structure/architecture-rules.md`。业务域文档共 12 份，非平凡技术机制文档共 8 篇。
 
 ## 1. 目录约定
 
@@ -233,26 +231,9 @@ PowerShell 5.1+
 Python 3.11+
 Git for Windows
 NSSM，用于注册 Windows Service
-ripgrep 14+，提供 rg.exe，用于 codebase_context_analysis 的本地源码搜索
 ```
 
 `nssm.exe` 需要在 PATH 中，或调用脚本时通过 `-NssmExe` 指定完整路径。
-`rg.exe` 需要在 PATH 中。Windows 推荐安装命令：
-
-```powershell
-winget install --id BurntSushi.ripgrep.MSVC -e
-```
-
-如果没有 `winget`，可从 ripgrep 官方 release 下载 Windows MSVC zip，解压后把包含 `rg.exe` 的目录加入系统 PATH。
-
-安装后验证：
-
-```powershell
-where.exe rg
-rg --version
-```
-
-如果在服务运行后才安装或更新 ripgrep，需要重启 CodebaseRAG 服务；Context Engine 会在首次使用 `codebase_context_analysis` 时检测并缓存 `rg.exe` 可用性。
 
 ## 5. 开发完成后的本地源码接管测试
 
@@ -471,7 +452,7 @@ notepad .\.env
 必须填写规则：
 
 - 以当前 `config.example.yaml` 为准，凡是启用配置中出现的 `${变量名}`，真实 `.env` 必须提供同名变量且值非空。
-- Agent LLM Key 不按“至少一个”粗略判断，而是按当前启用的 provider、默认 provider、工作流队列、Context Engine、MCP reranker 等实际引用关系填写。
+- Agent LLM Key 不按“至少一个”粗略判断，而是按当前启用的 provider、默认 provider、工作流队列、MCP reranker 等实际引用关系填写。
 - 注释掉的 provider 示例不要求填写；只有取消注释并启用后，才需要补齐其中的占位符变量。
 - 运维脚本变量按安装、注册服务、启动、健康检查、Git 推送等脚本的实际使用场景填写。
 
